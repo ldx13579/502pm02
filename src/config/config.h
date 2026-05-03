@@ -95,6 +95,37 @@
 #define TURN_RADIUS_METERS      5.0f     // 转弯半径 (米)
 #define HEADING_TOLERANCE_DEG   5.0f     // 航向容差 (度)
 
+// 转向执行器配置 (舵机/转向电机)
+#define STEERING_PWM_PIN        21      // 转向执行器PWM输出引脚
+#define STEERING_ENABLE_PIN     22      // 转向使能引脚
+#define STEERING_PWM_SLICE      3       // PWM切片号
+#define STEERING_PWM_CHANNEL    0       // PWM通道
+
+// 转向执行器参数
+#define STEERING_CENTER_US      1500    // 中心位置脉宽 (微秒)
+#define STEERING_MAX_LEFT_US    2000    // 最大左转向脉宽
+#define STEERING_MAX_RIGHT_US   1000    // 最大右转向脉宽
+#define STEERING_MAX_ANGLE      15.0f   // 最大转向角度 (度)
+#define STEERING_MIN_ANGLE      -15.0f  // 最小转向角度 (度)
+#define STEERING_SMOOTHING      0.2f    // 转向平滑系数
+
+// 转向控制寄存器 (模拟寄存器接口)
+#define STEERING_REG_TARGET_ANGLE   0x00    // 目标角度寄存器
+#define STEERING_REG_CURRENT_ANGLE  0x01    // 当前角度寄存器
+#define STEERING_REG_ENABLE         0x02    // 使能寄存器
+#define STEERING_REG_STATUS         0x03    // 状态寄存器
+#define STEERING_REG_MAX_LEFT       0x04    // 最大左限制
+#define STEERING_REG_MAX_RIGHT      0x05    // 最大右限制
+#define STEERING_REG_KP             0x06    // 转向KP参数
+#define STEERING_REG_KI             0x07    // 转向KI参数
+#define STEERING_REG_KD             0x08    // 转向KD参数
+
+// 转向状态标志
+#define STEERING_STATUS_ENABLED     0x01
+#define STEERING_STATUS_MOVING      0x02
+#define STEERING_STATUS_AT_TARGET   0x04
+#define STEERING_STATUS_FAULT       0x08
+
 // 距离融合配置
 #define FUSION_ALPHA_DEFAULT    0.3f     // 指数滑动平均的alpha值 (0-1)
 #define FUSION_MIN_SATELLITES   4        // 融合GPS的最小卫星数
@@ -110,23 +141,6 @@
 
 // 状态LED
 #define STATUS_LED_PIN          25       // Pico板载LED
-
-// 转向执行器配置 (舵机)
-#define STEERING_PWM_PIN        28       // 舵机PWM输出引脚
-#define STEERING_PWM_SLICE      6        // PWM切片 (GP28使用slice 6, channel B)
-#define STEERING_PWM_CHANNEL    1        // PWM通道 (B通道)
-
-// 舵机参数
-#define STEERING_PWM_FREQ       50       // PWM频率 (50Hz = 20ms周期)
-#define STEERING_CENTER_US      1500     // 中心位置脉冲宽度 (微秒)
-#define STEERING_MIN_US         1000     // 最小脉冲宽度 (左极限)
-#define STEERING_MAX_US         2000     // 最大脉冲宽度 (右极限)
-#define STEERING_MIN_ANGLE      -10.0f   // 最小角度 (度, 左转)
-#define STEERING_MAX_ANGLE      10.0f    // 最大角度 (度, 右转)
-
-// 转向平滑过渡
-#define STEERING_SMOOTH_RATE    0.05f    // 平滑过渡速率 (0-1)
-#define STEERING_DEAD_ZONE      0.2f     // 转向死区 (度)
 
 // 播种状态标记 (用于CSV和热图)
 typedef enum {
@@ -154,6 +168,50 @@ typedef enum {
     VISION_STATE_RUNNING,
     VISION_STATE_ERROR
 } Vision_State_t;
+
+// 转向执行器状态
+typedef enum {
+    STEERING_STATE_IDLE,
+    STEERING_STATE_INITIALIZING,
+    STEERING_STATE_READY,
+    STEERING_STATE_MOVING,
+    STEERING_STATE_AT_TARGET,
+    STEERING_STATE_ERROR
+} Steering_State_t;
+
+// 转向执行器数据结构
+typedef struct {
+    Steering_State_t state;          // 当前状态
+    
+    float target_angle;              // 目标角度 (度)
+    float current_angle;             // 当前角度 (度)
+    float last_angle;                // 上次角度 (度)
+    
+    float max_left_angle;            // 最大左转向角度
+    float max_right_angle;           // 最大右转向角度
+    
+    float smoothing_factor;          // 平滑因子
+    
+    uint32_t center_pulse_us;        // 中心脉宽
+    uint32_t max_left_pulse_us;      // 最大左转向脉宽
+    uint32_t max_right_pulse_us;     // 最大右转向脉宽
+    
+    uint8_t status_flags;            // 状态标志
+    
+    bool enabled;                     // 是否使能
+    bool at_target;                   // 是否到达目标
+    
+    // 控制寄存器 (模拟硬件寄存器接口)
+    float reg_target_angle;          // 目标角度寄存器
+    float reg_current_angle;         // 当前角度寄存器
+    uint8_t reg_enable;              // 使能寄存器
+    uint8_t reg_status;              // 状态寄存器
+    float reg_max_left;              // 最大左限制
+    float reg_max_right;             // 最大右限制
+    float reg_kp;                    // 转向KP
+    float reg_ki;                    // 转向KI
+    float reg_kd;                    // 转向KD
+} Steering_Actuator_t;
 
 // PID控制器数据结构
 typedef struct {
@@ -302,6 +360,7 @@ extern Ground_Wheel_Data_t ground_wheel_data;
 extern PID_Controller_t pid_controller;
 extern Line_Detection_Result_t line_detection_result;
 extern Vision_State_t vision_state;
+extern Steering_Actuator_t steering_actuator;
 
 // 函数声明
 void Config_Init(void);

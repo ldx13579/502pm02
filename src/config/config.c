@@ -11,6 +11,7 @@ Ground_Wheel_Data_t ground_wheel_data;
 PID_Controller_t pid_controller;
 Line_Detection_Result_t line_detection_result;
 Vision_State_t vision_state;
+Steering_Actuator_t steering_actuator;
 
 void Config_Init(void) {
     // 初始化播种配置为默认值

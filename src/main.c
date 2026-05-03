@@ -1,6 +1,5 @@
 #include <stdio.h>
 #include <string.h>
-#include <math.h>
 #include "pico/stdlib.h"
 #include "pico/multicore.h"
 
@@ -13,9 +12,8 @@
 #include "infrared.h"
 #include "sd_card.h"
 #include "pid_controller.h"
-#include "steering_actuator.h"
-#include "ov7670.h"
 #include "line_detection.h"
+#include "steering_actuator.h"
 
 // 状态LED闪烁间隔
 #define STATUS_LED_BLINK_INTERVAL 500
@@ -304,15 +302,45 @@ static void print_system_status(void) {
     
     // 转向执行器状态
     printf("\nSteering Actuator Status:\n");
+    Steering_State_t steering_state = Steering_GetState();
+    const char *steering_state_str;
+    switch (steering_state) {
+        case STEERING_STATE_IDLE:        steering_state_str = "IDLE"; break;
+        case STEERING_STATE_INITIALIZING: steering_state_str = "INITIALIZING"; break;
+        case STEERING_STATE_READY:       steering_state_str = "READY"; break;
+        case STEERING_STATE_MOVING:      steering_state_str = "MOVING"; break;
+        case STEERING_STATE_AT_TARGET:   steering_state_str = "AT_TARGET"; break;
+        case STEERING_STATE_ERROR:       steering_state_str = "ERROR"; break;
+        default:                          steering_state_str = "UNKNOWN"; break;
+    }
+    printf("  State:         %s\n", steering_state_str);
+    printf("  Enabled:       %s\n", Steering_IsEnabled() ? "YES" : "NO");
+    printf("  Mode:          ");
+    switch (Steering_GetMode()) {
+        case STEERING_MODE_MANUAL: printf("MANUAL"); break;
+        case STEERING_MODE_AUTO:   printf("AUTO"); break;
+        case STEERING_MODE_VISION: printf("VISION"); break;
+        case STEERING_MODE_GPS:    printf("GPS"); break;
+        default:                   printf("UNKNOWN"); break;
+    }
+    printf("\n");
     printf("  Target Angle:  %.2f deg\n", Steering_GetTargetAngle());
     printf("  Current Angle: %.2f deg\n", Steering_GetCurrentAngle());
-    printf("  Current Pulse: %d us\n", Steering_GetPulseWidth());
-    printf("  Mode:          %s\n", 
-           Steering_GetMode() == STEERING_MODE_SMOOTH ? "Smooth" : "Direct");
+    printf("  At Target:     %s\n", Steering_IsAtTarget() ? "YES" : "NO");
     printf("  Moving:        %s\n", Steering_IsMoving() ? "YES" : "NO");
-    printf("  Enabled:       %s\n", Steering_IsEnabled() ? "YES" : "NO");
-    printf("  Smooth Rate:   %.2f\n", Steering_GetSmoothRate());
-    printf("  Dead Zone:     %.2f deg\n", Steering_GetDeadZone());
+    printf("  Smoothing:     %.2f\n", Steering_GetSmoothing());
+    
+    // 转向寄存器状态
+    printf("\nSteering Registers:\n");
+    printf("  [0x%02X] TARGET_ANGLE:  %.2f deg\n", 
+           STEERING_REG_TARGET_ANGLE, Steering_ReadRegister(STEERING_REG_TARGET_ANGLE));
+    printf("  [0x%02X] CURRENT_ANGLE: %.2f deg\n", 
+           STEERING_REG_CURRENT_ANGLE, Steering_ReadRegister(STEERING_REG_CURRENT_ANGLE));
+    printf("  [0x%02X] MAX_LEFT:      %.2f deg\n", 
+           STEERING_REG_MAX_LEFT, Steering_ReadRegister(STEERING_REG_MAX_LEFT));
+    printf("  [0x%02X] MAX_RIGHT:     %.2f deg\n", 
+           STEERING_REG_MAX_RIGHT, Steering_ReadRegister(STEERING_REG_MAX_RIGHT));
+    printf("  Status Flags:  0x%02X\n", Steering_GetStatusFlags());
     
     // 播种状态
     printf("\nSeeder Status:\n");
@@ -443,15 +471,6 @@ int main(void) {
         printf("[INIT] SD card not ready (will use buffer)\n");
     }
     
-    // 初始化转向执行器
-    printf("[INIT] Initializing steering actuator...\n");
-    Steering_Init();
-    printf("[INIT] Steering actuator initialized\n");
-    printf("[INIT]   PWM pin:       %d\n", STEERING_PWM_PIN);
-    printf("[INIT]   Center:        %d us\n", STEERING_CENTER_US);
-    printf("[INIT]   Range:         %.1f to %.1f deg\n", STEERING_MIN_ANGLE, STEERING_MAX_ANGLE);
-    printf("[INIT]   Smooth rate:   %.2f\n", STEERING_SMOOTH_RATE);
-    
     // 初始化PID控制器
     printf("[INIT] Initializing PID controller...\n");
     PID_Init();
@@ -461,15 +480,6 @@ int main(void) {
     printf("[INIT]   Kd:            %.3f\n", PID_KD_DEFAULT);
     printf("[INIT]   Target:        %.1f cm\n", TARGET_DEVIATION_CM);
     printf("[INIT]   Dead zone:     %.1f cm\n", PID_DEAD_ZONE);
-    printf("[INIT]   Auto-tune:     Uses actual Tu measurement\n");
-    
-    // 初始化OV7670摄像头
-    printf("[INIT] Initializing OV7670 camera...\n");
-    OV7670_Init();
-    printf("[INIT] OV7670 camera initialized\n");
-    printf("[INIT]   I2C addr:      0x%02X\n", OV7670_I2C_ADDR);
-    printf("[INIT]   Resolution:    %dx%d\n", OV7670_GetFrameWidth(), OV7670_GetFrameHeight());
-    printf("[INIT]   Simulation:    %s\n", OV7670_IsSimulationEnabled() ? "Enabled" : "Disabled");
     
     // 初始化视觉行线检测
     printf("[INIT] Initializing line detection...\n");
@@ -478,6 +488,21 @@ int main(void) {
     printf("[INIT]   Image size:    %dx%d\n", IMAGE_WIDTH, IMAGE_HEIGHT);
     printf("[INIT]   ROI:           y=%d, height=%d\n", IMAGE_ROI_Y_START, IMAGE_ROI_Y_HEIGHT);
     printf("[INIT]   Threshold:     %d\n", IMAGE_BINARY_THRESHOLD);
+    printf("[INIT]   Simulation:    Enabled\n");
+    
+    // 初始化转向执行器
+    printf("[INIT] Initializing steering actuator...\n");
+    Steering_Init();
+    printf("[INIT] Steering actuator initialized\n");
+    printf("[INIT]   Center pulse:  %d us\n", STEERING_CENTER_US);
+    printf("[INIT]   Max left:      %d us (%.1f deg)\n", STEERING_MAX_LEFT_US, STEERING_MAX_ANGLE);
+    printf("[INIT]   Max right:     %d us (%.1f deg)\n", STEERING_MAX_RIGHT_US, STEERING_MIN_ANGLE);
+    printf("[INIT]   Smoothing:     %.2f\n", STEERING_SMOOTHING);
+    
+    // 启用转向执行器（视觉模式）
+    Steering_SetMode(STEERING_MODE_VISION);
+    Steering_Enable();
+    printf("[INIT] Steering enabled in VISION mode\n");
     
     // 初始化播种逻辑
     printf("[INIT] Initializing seeder logic...\n");
@@ -511,8 +536,8 @@ int main(void) {
     printf("[INFO]   - Pending replant check in main loop\n");
     printf("[INFO]   - Same position record update instead of new record\n");
     printf("[INFO]   - Ground wheel speed sensor (replaces GPS speed)\n");
-    printf("[INFO]   - PID controller with actual Tu measurement auto-tune\n");
-    printf("[INFO]   - Vision correction closed-loop: OV7670 -> Detection -> PID -> Steering\n");
+    printf("[INFO]   - PID controller for line correction\n");
+    printf("[INFO]   - Vision line detection (OV7670 compatible)\n");
     printf("[INFO]   - Target accuracy: ±1cm (from ±5cm)\n\n");
     
     // 主循环
@@ -520,85 +545,79 @@ int main(void) {
         // 更新播种逻辑 (处理GPS和播种计算)
         Seeder_Update();
         
-        // 更新转向执行器 (平滑过渡)
+        // 更新转向执行器 (平滑控制)
         Steering_Update();
         
-        // ========== 视觉行线纠偏闭环控制 ==========
-        // 只有在播种状态下才进行视觉纠偏
-        if (Seeder_GetState() == SEEDER_STATE_SEEDING) {
+        // ========== 新功能：视觉行线纠偏 ==========
+        // 更新行线检测
+        Line_Detection_Update();
+        
+        // 如果检测到行线，进行PID纠偏
+        if (Line_Detection_IsLineDetected()) {
+            // 获取偏差值
+            float deviation = Line_Detection_GetDeviation();
+            float confidence = Line_Detection_GetConfidence();
             
-            // 1. 图像采集 (从OV7670采集灰度图像)
-            static uint8_t image_buffer[IMAGE_BUFFER_SIZE];
-            bool capture_success = OV7670_CaptureGrayscale(
-                image_buffer, IMAGE_WIDTH, IMAGE_HEIGHT
-            );
+            // 更新全局检测结果
+            line_detection_result.deviation_cm = deviation;
+            line_detection_result.confidence = confidence;
+            line_detection_result.detected = true;
             
-            if (capture_success) {
-                // 2. 行线检测处理
-                // 使用采集到的图像进行处理
-                Line_Detection_Run(image_buffer);
+            // 只在播种状态且偏差超过死区时进行纠偏
+            if (Seeder_GetState() == SEEDER_STATE_SEEDING) {
+                // 检查是否在死区内
+                bool in_dead_zone = fabs(deviation) <= PID_DEAD_ZONE;
                 
-                // 3. 获取检测结果
-                if (Line_Detection_IsLineDetected()) {
-                    float deviation = Line_Detection_GetDeviation();
-                    float confidence = Line_Detection_GetConfidence();
+                if (!in_dead_zone) {
+                    // 计算PID修正量
+                    float correction = PID_ComputeLineCorrection(deviation);
                     
-                    // 只有置信度足够时才进行纠偏
-                    if (confidence > 0.5f) {
-                        // 4. PID计算
-                        // 计算时间差用于带时间补偿的PID计算
-                        float correction = PID_ComputeLineCorrection(deviation);
-                        
-                        // 5. 写入转向执行器的目标角度寄存器
-                        // PID输出直接作为转向目标角度
-                        Steering_SetTargetAngle(correction);
-                        
-                        // 输出纠偏信息 (每500ms输出一次)
-                        static absolute_time_t last_correction_time = {0};
-                        if (absolute_time_diff_us(last_correction_time, get_absolute_time()) >= 500000) {
-                            printf("[VISION_CLOSED_LOOP] Deviation: %.2f cm, Confidence: %.2f\n", 
-                                   deviation, confidence);
-                            printf("[VISION_CLOSED_LOOP] PID Correction: %.2f deg -> Steering Target\n", 
-                                   correction);
-                            printf("[VISION_CLOSED_LOOP] Current Steering: %.2f deg\n",
-                                   Steering_GetCurrentAngle());
-                            last_correction_time = get_absolute_time();
-                        }
-                        
-                        // 更新导航数据
-                        navigation_data.vision_correction = correction;
-                        navigation_data.vision_active = true;
-                    } else {
-                        // 置信度低，保持当前角度
-                        navigation_data.vision_active = false;
+                    // ========== 关键：将PID输出写入转向执行器目标角度寄存器 ==========
+                    // 使用寄存器接口，实现闭环方向修正回路
+                    Steering_WriteRegister(STEERING_REG_TARGET_ANGLE, correction);
+                    
+                    // 或者使用专用接口
+                    // Steering_ApplyPIDOutput(correction);
+                    
+                    // 输出纠偏信息
+                    static absolute_time_t last_correction_time = {0};
+                    if (absolute_time_diff_us(last_correction_time, get_absolute_time()) >= 500000) {
+                        printf("[VISION-PID] Deviation: %.2f cm, Correction: %.2f deg\n", 
+                               deviation, correction);
+                        printf("[VISION-PID] Register: TARGET=%.2f, CURRENT=%.2f\n",
+                               Steering_ReadRegister(STEERING_REG_TARGET_ANGLE),
+                               Steering_ReadRegister(STEERING_REG_CURRENT_ANGLE));
+                        last_correction_time = get_absolute_time();
                     }
+                    
+                    // 更新导航数据中的视觉纠偏
+                    navigation_data.vision_correction = correction;
                 } else {
-                    // 未检测到行线，逐渐回正
-                    static absolute_time_t last_no_detection = {0};
-                    if (absolute_time_diff_us(last_no_detection, get_absolute_time()) >= 1000000) {
-                        // 1秒未检测到行线，警告
-                        printf("[VISION_WARNING] No line detected for 1 second, centering steering\n");
-                        last_no_detection = get_absolute_time();
-                    }
-                    navigation_data.vision_active = false;
+                    // 在死区内，保持中心位置
+                    // Steering_SetTargetAngle(0.0f);
+                    // 或者让PID保持当前输出
                 }
             }
         } else {
-            // 不在播种状态，回正转向
-            if (Steering_GetCurrentAngle() != 0.0f) {
-                Steering_Center();
-            }
-            navigation_data.vision_active = false;
+            // 未检测到行线
+            line_detection_result.detected = false;
+            line_detection_result.confidence = 0.0f;
+            line_detection_result.deviation_cm = 0.0f;
+            
+            // 可选：回到中心位置或保持当前位置
+            // Steering_SetTargetAngle(0.0f);
         }
-        // ========== 视觉行线纠偏闭环控制结束 ==========
+        // ========== 视觉行线纠偏结束 ==========
         
-        // ========== 补种标志检查 ==========
+        // ========== 新功能：补种标志检查 ==========
         // 检查是否有待处理的补种，一旦置位就立即触发
         if (Seeder_HasPendingReplant()) {
             printf("[REPLANT] Pending replant detected, triggering immediately...\n");
             
             // 立即调用补种函数
             Seeder_TriggerReplantImmediate();
+            
+            // 补种函数内部会清除标志
         }
         // ========== 补种标志检查结束 ==========
         
