@@ -223,6 +223,30 @@ static void print_system_status(void) {
     printf("  Calibration:  %.3f\n", Encoder_GetCalibrationFactor());
     printf("  GPS Deviation: %.2f%%\n", Encoder_GetGPSEncoderDeviation());
     
+    // 距离融合状态
+    printf("\nDistance Fusion Status:\n");
+    Fusion_State_t fusion_state = Seeder_Fusion_GetState();
+    const char *fusion_str;
+    switch (fusion_state) {
+        case FUSION_STATE_GPS_ONLY:
+            fusion_str = "GPS Only";
+            break;
+        case FUSION_STATE_ENCODER_ONLY:
+            fusion_str = "Encoder Only";
+            break;
+        case FUSION_STATE_FUSED:
+            fusion_str = "Fused Mode";
+            break;
+        case FUSION_STATE_CORRECTING:
+            fusion_str = "Correcting";
+            break;
+        default:
+            fusion_str = "Unknown";
+            break;
+    }
+    printf("  State:        %s\n", fusion_str);
+    printf("  Fused Dist:   %.2f m\n", Seeder_Fusion_GetDistance());
+    
     // 导航状态
     printf("\nNavigation Status:\n");
     printf("  Current Row:   %u\n", navigation_data.row_number);
@@ -230,7 +254,8 @@ static void print_system_status(void) {
            seeder_calc.total_row_distance, seeder_config.row_length);
     printf("  At Turn Point: %s\n", navigation_data.at_turn_point ? "YES" : "NO");
     printf("  Turning:       %s\n", navigation_data.turning ? "YES" : "NO");
-    printf("  Target Heading: %.1f deg\n", navigation_data.target_heading);
+    printf("  Current Heading: %.1f deg\n", navigation_data.current_heading);
+    printf("  Target Heading:  %.1f deg\n", navigation_data.target_heading);
     
     // 播种状态
     printf("\nSeeder Status:\n");
@@ -240,6 +265,7 @@ static void print_system_status(void) {
     printf("  Retry Attempts: %u\n", seeder_status.retry_attempts);
     printf("  Current Speed: %.2f km/h\n", seeder_status.current_speed);
     printf("  Distance to Next Seed: %.1f cm\n", seeder_calc.distance_to_next_seed);
+    printf("  Pending Replant: %s\n", Seeder_HasPendingReplant() ? "YES" : "NO");
     
     // IR传感器
     printf("\nIR Sensors:\n");
@@ -254,9 +280,9 @@ static void print_system_status(void) {
     printf("  Pending Records: %u\n", SD_GetPendingRecordCount());
     printf("  Last Error:    %s\n", SD_GetLastError()[0] ? SD_GetLastError() : "None");
     
-    // 距离来源
-    printf("\nDistance Source:\n");
-    printf("  Using GPS:     %s\n", seeder_calc.use_gps_distance ? "YES" : "NO (Encoder)");
+    // 记录数量
+    printf("\nRecord Status:\n");
+    printf("  Total Records: %u\n", Seeder_GetRecordCount());
     
     printf("====================================\n\n");
 }
@@ -307,7 +333,7 @@ int main(void) {
     printf("\n");
     printf("========================================\n");
     printf("  Pico Automatic Seeder Controller\n");
-    printf("  Version: 2.0.0 (Enhanced)\n");
+    printf("  Version: 2.1.0 (Enhanced Navigation)\n");
     printf("========================================\n\n");
     
     // 初始化配置
@@ -376,12 +402,27 @@ int main(void) {
     printf("[INFO]   - Immediate retry on first miss\n");
     printf("[INFO]   - Immediate replant with total sync\n");
     printf("[INFO]   - Row navigation with turn detection\n");
-    printf("[INFO]   - CSV output with status markers for heatmap\n\n");
+    printf("[INFO]   - CSV output with status markers for heatmap\n");
+    printf("[INFO]   - Exponential sliding average distance fusion\n");
+    printf("[INFO]   - Pending replant check in main loop\n");
+    printf("[INFO]   - Same position record update instead of new record\n\n");
     
     // 主循环
     while (true) {
         // 更新播种逻辑 (处理GPS和播种计算)
         Seeder_Update();
+        
+        // ========== 新功能：补种标志检查 ==========
+        // 检查是否有待处理的补种，一旦置位就立即触发
+        if (Seeder_HasPendingReplant()) {
+            printf("[REPLANT] Pending replant detected, triggering immediately...\n");
+            
+            // 立即调用补种函数
+            Seeder_TriggerReplantImmediate();
+            
+            // 补种函数内部会清除标志
+        }
+        // ========== 补种标志检查结束 ==========
         
         // 更新状态LED
         update_status_led();

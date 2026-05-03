@@ -6,6 +6,7 @@ Seeder_Config_t seeder_config;
 Seeder_Status_t seeder_status;
 Encoder_Data_t encoder_data;
 Navigation_Data_t navigation_data;
+Fusion_Data_t fusion_data;
 
 void Config_Init(void) {
     // 初始化播种配置为默认值
@@ -37,6 +38,22 @@ void Config_Init(void) {
     navigation_data.at_turn_point = false;
     navigation_data.turning = false;
     navigation_data.row_number = 1;
+    navigation_data.next_row_start_lat = 0.0;
+    navigation_data.next_row_start_lon = 0.0;
+    navigation_data.row_end_lat = 0.0;
+    navigation_data.row_end_lon = 0.0;
+    
+    // 初始化融合数据
+    fusion_data.state = FUSION_STATE_GPS_ONLY;
+    fusion_data.fused_distance = 0.0f;
+    fusion_data.last_gps_distance = 0.0f;
+    fusion_data.last_encoder_distance = 0.0f;
+    fusion_data.last_fused_distance = 0.0f;
+    fusion_data.alpha = FUSION_ALPHA_DEFAULT;
+    fusion_data.gps_weight = FUSION_GPS_WEIGHT_HIGH;
+    fusion_data.encoder_offset = 0.0f;
+    fusion_data.correction_offset = 0.0f;
+    fusion_data.gps_was_good = true;
 }
 
 void Config_SetRowSpacing(float spacing) {

@@ -57,6 +57,9 @@ void Seeder_Init(void) {
     row_start_lat = 0.0;
     row_start_lon = 0.0;
     
+    // 初始化融合模块
+    Seeder_Fusion_Init();
+    
     // 设置初始状态
     seeder_state = SEEDER_STATE_IDLE;
 }
@@ -71,17 +74,40 @@ void Seeder_Update(void) {
     GPS_Update();
     
     // 获取最新GPS数据
-    if (!GPS_GetData(&current_gps)) {
-        // 无GPS数据时，尝试使用编码器
-        Seeder_UpdateDistanceSource();
-        return;
+    bool has_gps_data = GPS_GetData(&current_gps);
+    
+    // 距离融合更新
+    if (has_gps_data && current_gps.valid) {
+        // 计算GPS增量距离
+        float gps_delta = 0.0f;
+        if (last_gps_data.valid) {
+            gps_delta = Seeder_CalculateDistance(
+                last_gps_data.latitude, last_gps_data.longitude,
+                current_gps.latitude, current_gps.longitude
+            );
+        }
+        
+        // 获取编码器增量距离
+        float encoder_delta = Encoder_GetDeltaDistanceCM() / 100.0f;  // 转换为米
+        
+        // 更新融合
+        Seeder_Fusion_Update(
+            gps_delta, 
+            encoder_delta, 
+            current_gps.valid,
+            current_gps.satellites
+        );
+        
+        // 保存当前GPS数据
+        last_gps_data = current_gps;
+    } else {
+        // 无有效GPS，仅使用编码器
+        float encoder_delta = Encoder_GetDeltaDistanceCM() / 100.0f;
+        Seeder_Fusion_Update(0.0f, encoder_delta, false, 0);
     }
     
-    // 更新距离来源选择
-    Seeder_UpdateDistanceSource();
-    
     // 如果是第一次获取GPS定位
-    if (first_gps_fix && current_gps.valid) {
+    if (first_gps_fix && has_gps_data && current_gps.valid) {
         first_gps_fix = false;
         last_gps_data = current_gps;
         seeder_calc.last_latitude = current_gps.latitude;
@@ -102,24 +128,11 @@ void Seeder_Update(void) {
     
     // 只有在播种状态下才进行计算
     if (seeder_state != SEEDER_STATE_SEEDING) {
-        last_gps_data = current_gps;
         return;
     }
     
-    // 计算行进距离
-    float distance = 0.0f;
-    
-    if (seeder_calc.use_gps_distance && current_gps.valid) {
-        // 使用GPS计算距离
-        distance = Seeder_CalculateDistance(
-            last_gps_data.latitude, last_gps_data.longitude,
-            current_gps.latitude, current_gps.longitude
-        );
-        current_row_gps_distance += distance;
-    } else {
-        // 使用编码器计算距离
-        distance = Encoder_GetDeltaDistanceCM() / 100.0f;  // 转换为米
-    }
+    // 获取融合后的距离增量
+    float distance = Seeder_Fusion_GetDelta();
     
     // 更新累计行进距离
     seeder_calc.distance_traveled += distance;
@@ -130,12 +143,6 @@ void Seeder_Update(void) {
     
     // 检查转向点
     Seeder_CheckTurnPoint();
-    
-    // 检查补种状态
-    if (seeder_calc.replant_state == REPLANT_STATE_WAITING) {
-        // 等待检测结果
-        // 这里可以添加超时处理
-    }
     
     // 计算到下一次播种的剩余距离
     seeder_calc.distance_to_next_seed -= distance * 100.0f;  // 转换为厘米
@@ -149,14 +156,11 @@ void Seeder_Update(void) {
         seeder_calc.distance_to_next_seed = seeder_config.plant_spacing;
         
         // 更新上一次播种位置
-        if (current_gps.valid) {
+        if (has_gps_data && current_gps.valid) {
             seeder_calc.last_latitude = current_gps.latitude;
             seeder_calc.last_longitude = current_gps.longitude;
         }
     }
-    
-    // 保存当前GPS数据
-    last_gps_data = current_gps;
 }
 
 void Seeder_Start(void) {
@@ -168,6 +172,9 @@ void Seeder_Start(void) {
         seeder_calc.replant_state = REPLANT_STATE_IDLE;
         seeder_calc.pending_replant = false;
         seeder_calc.retry_attempts = 0;
+        
+        // 重置融合距离
+        Seeder_Fusion_Init();
         
         // 重置编码器
         Encoder_ResetPulseCount();
@@ -240,6 +247,15 @@ uint32_t Seeder_GetReplantedSeeds(void) {
     return seeder_status.replanted_seeds;
 }
 
+// 补种标志检查函数
+bool Seeder_HasPendingReplant(void) {
+    return seeder_calc.pending_replant;
+}
+
+void Seeder_ClearPendingReplant(void) {
+    seeder_calc.pending_replant = false;
+}
+
 // 使用Haversine公式计算两点之间的距离 (单位: 米)
 float Seeder_CalculateDistance(double lat1, double lon1, double lat2, double lon2) {
     // 转换为弧度
@@ -307,11 +323,7 @@ float Seeder_CalculateMotorDelay(float speed_kmh) {
 }
 
 float Seeder_GetCurrentDistance(void) {
-    if (seeder_calc.use_gps_distance) {
-        return current_row_gps_distance;
-    } else {
-        return (Encoder_GetDistanceCM() / 100.0f) + seeder_calc.encoder_distance_offset;
-    }
+    return Seeder_Fusion_GetDistance();
 }
 
 float Seeder_GetCurrentSpeed(void) {
@@ -325,29 +337,139 @@ float Seeder_GetCurrentSpeed(void) {
     return Encoder_GetSpeedKMH();
 }
 
-void Seeder_UpdateDistanceSource(void) {
-    GPS_Data_t current_gps;
-    bool gps_valid = GPS_GetData(&current_gps);
+void Seeder_UpdateDistanceFusion(float gps_delta_m, float encoder_delta_m, uint8_t satellite_count) {
+    // 这个函数已被Seeder_Fusion_Update替代
+    // 保留接口以兼容旧代码
+}
+
+// ========== 距离融合实现 ==========
+
+void Seeder_Fusion_Init(void) {
+    fusion_data.state = FUSION_STATE_GPS_ONLY;
+    fusion_data.fused_distance = 0.0f;
+    fusion_data.last_gps_distance = 0.0f;
+    fusion_data.last_encoder_distance = 0.0f;
+    fusion_data.last_fused_distance = 0.0f;
+    fusion_data.alpha = FUSION_ALPHA_DEFAULT;
+    fusion_data.gps_weight = FUSION_GPS_WEIGHT_HIGH;
+    fusion_data.encoder_offset = 0.0f;
+    fusion_data.correction_offset = 0.0f;
+    fusion_data.gps_was_good = true;
+}
+
+void Seeder_Fusion_Update(float gps_distance_m, float encoder_distance_m, bool gps_valid, uint8_t satellites) {
+    // 保存上一次融合距离
+    fusion_data.last_fused_distance = fusion_data.fused_distance;
     
-    // 根据GPS质量决定使用哪个距离源
-    if (gps_valid && current_gps.valid && current_gps.satellites >= 4) {
-        // GPS信号良好，使用GPS
-        seeder_calc.use_gps_distance = true;
-        
-        // 同时更新编码器校准
-        if (current_row_gps_distance > 1.0f) {  // 至少行进1米后校准
-            Encoder_UpdateGPSReference(current_row_gps_distance);
+    // 判断GPS信号质量
+    bool gps_good = gps_valid && (satellites >= FUSION_MIN_SATELLITES);
+    
+    // 状态机管理
+    if (gps_good) {
+        if (!fusion_data.gps_was_good) {
+            // GPS从差变好，进入校正模式
+            fusion_data.state = FUSION_STATE_CORRECTING;
+            
+            // 计算需要校正的偏移量
+            // GPS恢复时，逐渐将融合距离向GPS方向校正
+            fusion_data.correction_offset = 0.0f;
+            
+            printf("[FUSION] GPS recovered, starting correction\n");
+        } else {
+            // GPS持续良好，使用融合模式
+            fusion_data.state = FUSION_STATE_FUSED;
+            fusion_data.gps_weight = FUSION_GPS_WEIGHT_HIGH;
         }
     } else {
-        // GPS信号弱，切换到编码器
-        if (seeder_calc.use_gps_distance) {
-            // 记录切换时的偏移
-            seeder_calc.encoder_distance_offset = current_row_gps_distance;
-            Encoder_ResetPulseCount();
+        if (fusion_data.gps_was_good) {
+            // GPS从好变差，切换到编码器为主
+            fusion_data.state = FUSION_STATE_ENCODER_ONLY;
+            fusion_data.encoder_offset = fusion_data.fused_distance;
+            
+            printf("[FUSION] GPS degraded, switching to encoder only\n");
+        } else {
+            // GPS持续较差，保持编码器模式
+            fusion_data.state = FUSION_STATE_ENCODER_ONLY;
         }
-        seeder_calc.use_gps_distance = false;
     }
+    
+    // 更新GPS良好状态标记
+    fusion_data.gps_was_good = gps_good;
+    
+    // 根据状态执行不同的融合策略
+    float delta_distance = 0.0f;
+    
+    switch (fusion_data.state) {
+        case FUSION_STATE_FUSED:
+            // 指数滑动平均融合
+            // fused = alpha * gps + (1 - alpha) * encoder
+            // 这里使用增量距离进行融合
+            if (gps_valid) {
+                // 动态调整权重
+                if (satellites >= 6) {
+                    fusion_data.gps_weight = FUSION_GPS_WEIGHT_HIGH;
+                } else if (satellites >= 4) {
+                    fusion_data.gps_weight = 0.5f;
+                } else {
+                    fusion_data.gps_weight = FUSION_GPS_WEIGHT_LOW;
+                }
+                
+                // 计算融合增量
+                delta_distance = fusion_data.gps_weight * gps_distance_m + 
+                                (1.0f - fusion_data.gps_weight) * encoder_distance_m;
+            } else {
+                delta_distance = encoder_distance_m;
+            }
+            break;
+            
+        case FUSION_STATE_CORRECTING:
+            // GPS恢复后，逐步校正
+            // 使用较低的校正速率，避免阶跃
+            delta_distance = encoder_distance_m;
+            
+            // 计算GPS与当前融合的偏差
+            // 这里简化处理：在后续的更新中逐渐调整
+            
+            // 如果偏差较大，逐步校正
+            if (fusion_data.correction_offset < 1.0f) {
+                fusion_data.correction_offset += FUSION_CORRECTION_RATE;
+                if (fusion_data.correction_offset >= 1.0f) {
+                    // 校正完成，切换到融合模式
+                    fusion_data.state = FUSION_STATE_FUSED;
+                    fusion_data.correction_offset = 1.0f;
+                }
+            }
+            break;
+            
+        case FUSION_STATE_ENCODER_ONLY:
+        case FUSION_STATE_GPS_ONLY:
+        default:
+            // 仅使用编码器
+            delta_distance = encoder_distance_m;
+            break;
+    }
+    
+    // 更新融合距离
+    fusion_data.fused_distance += delta_distance;
+    
+    // 保存当前增量
+    fusion_data.last_gps_distance = gps_distance_m;
+    fusion_data.last_encoder_distance = encoder_distance_m;
 }
+
+float Seeder_Fusion_GetDistance(void) {
+    return fusion_data.fused_distance;
+}
+
+float Seeder_Fusion_GetDelta(void) {
+    return fusion_data.fused_distance - fusion_data.last_fused_distance;
+}
+
+Fusion_State_t Seeder_Fusion_GetState(void) {
+    return fusion_data.state;
+}
+
+// ========== 播种控制 ==========
 
 void Seeder_TriggerPlanting(void) {
     GPS_Data_t current_gps;
@@ -411,19 +533,34 @@ void Seeder_TriggerReplantImmediate(void) {
     // 使用辅助电机进行补种（立即补种）
     Stepper_Steps(&aux_motor, steps, 1000);  // 固定延迟
     
-    // 更新统计
+    // 更新统计 - 补种也计入总播种数
     seeder_status.replanted_seeds++;
-    seeder_status.total_seeds++;  // 补种也计入总播种数
+    seeder_status.total_seeds++;
     seeder_status.retry_attempts++;
     
     // 记录补种事件
     if (has_gps) {
-        Seeder_AddRecord(current_gps.latitude, current_gps.longitude, SEED_STATUS_REPLANTED);
+        // 检查是否有附近的记录需要更新
+        int16_t nearby_index = Seeder_FindNearbyRecord(
+            current_gps.latitude, current_gps.longitude, 
+            SAME_POSITION_DISTANCE_M
+        );
+        
+        if (nearby_index >= 0) {
+            // 找到附近的记录，更新状态为补种成功
+            Seeder_UpdateRecordStatus(nearby_index, SEED_STATUS_REPLANTED);
+        } else {
+            // 没有找到，新增记录
+            Seeder_AddRecord(current_gps.latitude, current_gps.longitude, SEED_STATUS_REPLANTED);
+        }
         
         if (seed_event_callback != NULL) {
             seed_event_callback(SEED_EVENT_REPLANT, current_gps.latitude, current_gps.longitude);
         }
     }
+    
+    // 清除待补种标志
+    Seeder_ClearPendingReplant();
     
     // 恢复播种状态
     seeder_state = SEEDER_STATE_SEEDING;
@@ -470,8 +607,18 @@ void Seeder_HandleSeedDetection(bool detected) {
         // 种子正常下落
         seeder_calc.replant_state = REPLANT_STATE_COMPLETED;
         
-        // 更新记录状态为成功
-        // 这里可以更新最近的记录
+        // 如果有重试，更新记录状态
+        if (seeder_calc.retry_attempts > 0 && has_gps) {
+            int16_t nearby_index = Seeder_FindNearbyRecord(
+                current_gps.latitude, current_gps.longitude,
+                SAME_POSITION_DISTANCE_M
+            );
+            if (nearby_index >= 0) {
+                // 重试成功，标记为补种成功
+                Seeder_UpdateRecordStatus(nearby_index, SEED_STATUS_REPLANTED);
+                seeder_status.replanted_seeds++;
+            }
+        }
     } else {
         // 漏播检测
         
@@ -493,7 +640,19 @@ void Seeder_HandleSeedDetection(bool detected) {
             
             // 记录最终失败
             if (has_gps) {
-                Seeder_AddRecord(current_gps.latitude, current_gps.longitude, SEED_STATUS_RETRY_FAILED);
+                // 查找附近记录并更新
+                int16_t nearby_index = Seeder_FindNearbyRecord(
+                    current_gps.latitude, current_gps.longitude,
+                    SAME_POSITION_DISTANCE_M
+                );
+                
+                if (nearby_index >= 0) {
+                    // 更新现有记录状态
+                    Seeder_UpdateRecordStatus(nearby_index, SEED_STATUS_RETRY_FAILED);
+                } else {
+                    // 没有找到，新增记录
+                    Seeder_AddRecord(current_gps.latitude, current_gps.longitude, SEED_STATUS_RETRY_FAILED);
+                }
             }
             
             // 触发漏播事件
@@ -501,7 +660,7 @@ void Seeder_HandleSeedDetection(bool detected) {
                 seed_event_callback(SEED_EVENT_MISS, current_gps.latitude, current_gps.longitude);
             }
             
-            // 立即触发补种（在下一个位置）
+            // 设置待补种标志（将在主循环中立即触发）
             seeder_calc.pending_replant = true;
             if (has_gps) {
                 seeder_calc.pending_replant_lat = current_gps.latitude;
@@ -510,6 +669,8 @@ void Seeder_HandleSeedDetection(bool detected) {
         }
     }
 }
+
+// ========== 导航功能 ==========
 
 void Seeder_StartNewRow(void) {
     // 开始新行时重置行距离
@@ -532,9 +693,28 @@ void Seeder_CheckTurnPoint(void) {
         // 到达转向点
         navigation_data.at_turn_point = true;
         
-        // 记录转向点
         GPS_Data_t current_gps;
-        if (GPS_GetData(&current_gps) && current_gps.valid) {
+        bool has_gps = GPS_GetData(&current_gps) && current_gps.valid;
+        
+        // 记录当前行终点
+        if (has_gps) {
+            navigation_data.row_end_lat = current_gps.latitude;
+            navigation_data.row_end_lon = current_gps.longitude;
+            
+            // 计算下一行起点
+            Seeder_CalculateNextRowStart(
+                current_gps.latitude, current_gps.longitude,
+                row_start_lat, row_start_lon,
+                current_gps.heading,
+                seeder_config.row_spacing,
+                &navigation_data.next_row_start_lat,
+                &navigation_data.next_row_start_lon
+            );
+            
+            // 设定目标航向
+            Seeder_SetTargetHeadingForNextRow(current_gps.heading);
+            
+            // 记录转向点
             Seeder_AddRecord(current_gps.latitude, current_gps.longitude, SEED_STATUS_TURN_POINT);
             
             if (seed_event_callback != NULL) {
@@ -576,8 +756,23 @@ void Seeder_CompleteTurn(void) {
     navigation_data.turning = false;
     navigation_data.at_turn_point = false;
     
+    // 更新行起始位置
+    row_start_lat = navigation_data.next_row_start_lat;
+    row_start_lon = navigation_data.next_row_start_lon;
+    seeder_status.current_row_start_lat = row_start_lat;
+    seeder_status.current_row_start_lon = row_start_lon;
+    
+    // 重置行距离
+    current_row_gps_distance = 0.0f;
+    
     // 开始新行
     Seeder_StartNewRow();
+    
+    // 重置融合距离
+    Seeder_Fusion_Init();
+    
+    // 重置编码器
+    Encoder_ResetPulseCount();
     
     // 恢复播种状态
     seeder_state = SEEDER_STATE_SEEDING;
@@ -585,6 +780,55 @@ void Seeder_CompleteTurn(void) {
     if (state_callback != NULL) {
         state_callback(seeder_state);
     }
+}
+
+// 计算下一行起点
+// 使用当前航向和行距计算垂直于当前航向的偏移
+void Seeder_CalculateNextRowStart(double current_lat, double current_lon, 
+                                    double row_start_lat, double row_start_lon,
+                                    float current_heading, float row_spacing_cm,
+                                    double *next_lat, double *next_lon) {
+    if (next_lat == NULL || next_lon == NULL) {
+        return;
+    }
+    
+    // 计算当前航向的垂直方向（向右转向）
+    // 转向90度作为下一行的偏移方向
+    float offset_heading = current_heading + 90.0f;
+    if (offset_heading >= 360.0f) {
+        offset_heading -= 360.0f;
+    }
+    
+    // 转换为弧度
+    double lat_rad = current_lat * PI / 180.0;
+    double heading_rad = offset_heading * PI / 180.0;
+    
+    // 行距（米）
+    float distance_m = row_spacing_cm / 100.0f;
+    
+    // 计算角度变化（使用Haversine逆公式的简化版）
+    double delta_lat = (distance_m / EARTH_RADIUS) * cos(heading_rad);
+    double delta_lon = (distance_m / EARTH_RADIUS) * sin(heading_rad) / cos(lat_rad);
+    
+    // 转换回十进制度数
+    *next_lat = current_lat + delta_lat * 180.0 / PI;
+    *next_lon = current_lon + delta_lon * 180.0 / PI;
+    
+    printf("[NAV] Next row start calculated: (%.6f, %.6f)\n", *next_lat, *next_lon);
+    printf("[NAV] Current heading: %.1f, Offset heading: %.1f\n", current_heading, offset_heading);
+}
+
+void Seeder_SetTargetHeadingForNextRow(float current_heading) {
+    // 下一行的目标航向与当前航向相反（180度）
+    float target_heading = current_heading + 180.0f;
+    if (target_heading >= 360.0f) {
+        target_heading -= 360.0f;
+    }
+    
+    navigation_data.target_heading = target_heading;
+    navigation_data.current_heading = current_heading;
+    
+    printf("[NAV] Target heading set to: %.1f (current: %.1f)\n", target_heading, current_heading);
 }
 
 float Seeder_CalculateHeading(double lat1, double lon1, double lat2, double lon2) {
@@ -625,7 +869,18 @@ float Seeder_GetHeadingDifference(float heading1, float heading2) {
     return diff;
 }
 
+// ========== 记录管理（优化版）==========
+
 bool Seeder_AddRecord(double lat, double lon, Seed_Status_t status) {
+    // 首先检查是否有附近的记录
+    int16_t nearby_index = Seeder_FindNearbyRecord(lat, lon, SAME_POSITION_DISTANCE_M);
+    
+    if (nearby_index >= 0) {
+        // 找到附近的记录，更新状态而不是新增
+        return Seeder_UpdateRecordStatus(nearby_index, status);
+    }
+    
+    // 没有找到附近的记录，新增记录
     if (seed_records.count >= MAX_SEED_RECORDS) {
         // 缓冲区已满，使用循环覆盖
         seed_records.write_index = seed_records.write_index % MAX_SEED_RECORDS;
@@ -639,10 +894,9 @@ bool Seeder_AddRecord(double lat, double lon, Seed_Status_t status) {
     record->sequence_number = seed_records.sequence_number++;
     record->timestamp = to_ms_since_boot(get_absolute_time());
     
-    // 根据卫星数量估算GPS精度
+    // 估算GPS精度
     GPS_Data_t current_gps;
     if (GPS_GetData(&current_gps) && current_gps.valid) {
-        // 简单估算：卫星越多精度越高
         record->gps_accuracy = 10.0f / (float)current_gps.satellites;
     } else {
         record->gps_accuracy = 99.9f;  // 高精度误差表示不可靠
@@ -654,6 +908,65 @@ bool Seeder_AddRecord(double lat, double lon, Seed_Status_t status) {
     }
     
     return true;
+}
+
+bool Seeder_UpdateRecordStatus(uint16_t record_index, Seed_Status_t new_status) {
+    if (record_index >= seed_records.count) {
+        return false;
+    }
+    
+    Seed_Record_Extended_t *record = &seed_records.records[record_index];
+    
+    // 状态转换逻辑
+    switch (record->status) {
+        case SEED_STATUS_NORMAL:
+            // 正常状态可以转换为任何状态
+            record->status = new_status;
+            break;
+            
+        case SEED_STATUS_MISSED:
+            // 漏播状态可以转换为补种成功或重试失败
+            if (new_status == SEED_STATUS_REPLANTED || 
+                new_status == SEED_STATUS_RETRY_FAILED) {
+                record->status = new_status;
+            }
+            break;
+            
+        case SEED_STATUS_REPLANTED:
+        case SEED_STATUS_RETRY_FAILED:
+        case SEED_STATUS_TURN_POINT:
+            // 最终状态不允许更改
+            break;
+    }
+    
+    return true;
+}
+
+int16_t Seeder_FindNearbyRecord(double lat, double lon, float max_distance_m) {
+    // 从最新的记录开始查找（最多查找最近的10条记录）
+    int16_t start_index = seed_records.count - 1;
+    int16_t end_index = start_index - 10;
+    if (end_index < 0) end_index = 0;
+    
+    for (int16_t i = start_index; i >= end_index; i--) {
+        if (i < 0) break;
+        
+        Seed_Record_Extended_t *record = &seed_records.records[i];
+        float distance = Seeder_CalculateDistance(lat, lon, record->latitude, record->longitude);
+        
+        if (distance <= max_distance_m) {
+            // 找到附近的记录
+            printf("[RECORD] Found nearby record: index=%d, distance=%.2fm\n", i, distance);
+            return i;
+        }
+    }
+    
+    return -1;  // 没有找到
+}
+
+bool Seeder_IsSamePosition(double lat1, double lon1, double lat2, double lon2) {
+    float distance = Seeder_CalculateDistance(lat1, lon1, lat2, lon2);
+    return distance <= SAME_POSITION_DISTANCE_M;
 }
 
 void Seeder_ClearRecords(void) {
@@ -671,6 +984,8 @@ Seed_Record_Extended_t* Seeder_GetRecord(uint16_t index) {
     }
     return &seed_records.records[index];
 }
+
+// ========== 回调函数设置 ==========
 
 void Seeder_SetStateCallback(SeederStateCallback callback) {
     state_callback = callback;

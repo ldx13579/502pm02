@@ -54,6 +54,16 @@
 #define TURN_RADIUS_METERS      5.0f     // 转弯半径 (米)
 #define HEADING_TOLERANCE_DEG   5.0f     // 航向容差 (度)
 
+// 距离融合配置
+#define FUSION_ALPHA_DEFAULT    0.3f     // 指数滑动平均的alpha值 (0-1)
+#define FUSION_MIN_SATELLITES   4        // 融合GPS的最小卫星数
+#define FUSION_GPS_WEIGHT_HIGH  0.7f     // GPS信号好时的权重
+#define FUSION_GPS_WEIGHT_LOW   0.2f     // GPS信号差时的权重
+#define FUSION_CORRECTION_RATE  0.05f    // GPS恢复后的校正速率
+
+// 同一位置检测阈值
+#define SAME_POSITION_DISTANCE_M 0.5f     // 认为是同一位置的最大距离 (米)
+
 // GPS数据更新间隔
 #define GPS_UPDATE_INTERVAL     1000     // GPS数据更新间隔 (毫秒)
 
@@ -68,6 +78,14 @@ typedef enum {
     SEED_STATUS_RETRY_FAILED = 3,// 重试后仍失败
     SEED_STATUS_TURN_POINT = 4   // 转向节点标记
 } Seed_Status_t;
+
+// 距离融合状态
+typedef enum {
+    FUSION_STATE_GPS_ONLY,       // 仅使用GPS
+    FUSION_STATE_ENCODER_ONLY,   // 仅使用编码器
+    FUSION_STATE_FUSED,          // 融合模式
+    FUSION_STATE_CORRECTING      // GPS恢复后校正中
+} Fusion_State_t;
 
 // 编码器数据结构
 typedef struct {
@@ -87,7 +105,27 @@ typedef struct {
     bool at_turn_point;          // 是否到达转向点
     bool turning;                // 是否正在转向
     uint8_t row_number;          // 当前作业行数
+    
+    // 转向导航
+    double next_row_start_lat;   // 下一行起点纬度
+    double next_row_start_lon;   // 下一行起点经度
+    double row_end_lat;          // 当前行终点纬度
+    double row_end_lon;          // 当前行终点经度
 } Navigation_Data_t;
+
+// 距离融合数据结构
+typedef struct {
+    Fusion_State_t state;        // 融合状态
+    float fused_distance;        // 融合后的距离 (米)
+    float last_gps_distance;     // 上次GPS距离 (米)
+    float last_encoder_distance; // 上次编码器距离 (米)
+    float last_fused_distance;   // 上次融合距离 (米)
+    float alpha;                 // 指数滑动平均系数
+    float gps_weight;            // GPS权重
+    float encoder_offset;        // 编码器偏移补偿
+    float correction_offset;     // 校正偏移 (GPS恢复时使用)
+    bool gps_was_good;           // 上次GPS是否良好
+} Fusion_Data_t;
 
 // 数据结构定义
 typedef struct {
@@ -138,6 +176,7 @@ extern Seeder_Config_t seeder_config;
 extern Seeder_Status_t seeder_status;
 extern Encoder_Data_t encoder_data;
 extern Navigation_Data_t navigation_data;
+extern Fusion_Data_t fusion_data;
 
 // 函数声明
 void Config_Init(void);
