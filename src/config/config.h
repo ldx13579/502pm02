@@ -111,6 +111,23 @@
 // 状态LED
 #define STATUS_LED_PIN          25       // Pico板载LED
 
+// 转向执行器配置 (舵机)
+#define STEERING_PWM_PIN        28       // 舵机PWM输出引脚
+#define STEERING_PWM_SLICE      6        // PWM切片 (GP28使用slice 6, channel B)
+#define STEERING_PWM_CHANNEL    1        // PWM通道 (B通道)
+
+// 舵机参数
+#define STEERING_PWM_FREQ       50       // PWM频率 (50Hz = 20ms周期)
+#define STEERING_CENTER_US      1500     // 中心位置脉冲宽度 (微秒)
+#define STEERING_MIN_US         1000     // 最小脉冲宽度 (左极限)
+#define STEERING_MAX_US         2000     // 最大脉冲宽度 (右极限)
+#define STEERING_MIN_ANGLE      -10.0f   // 最小角度 (度, 左转)
+#define STEERING_MAX_ANGLE      10.0f    // 最大角度 (度, 右转)
+
+// 转向平滑过渡
+#define STEERING_SMOOTH_RATE    0.05f    // 平滑过渡速率 (0-1)
+#define STEERING_DEAD_ZONE      0.2f     // 转向死区 (度)
+
 // 播种状态标记 (用于CSV和热图)
 typedef enum {
     SEED_STATUS_NORMAL = 0,      // 正常播种

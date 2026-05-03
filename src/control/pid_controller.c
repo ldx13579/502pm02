@@ -244,7 +244,7 @@ float PID_GetLastCorrection(void) {
     return last_correction;
 }
 
-// 自动调参功能（简化版 - 继电反馈法）
+// 自动调参功能（继电反馈法 - 实际测量振荡周期）
 static uint32_t auto_tune_start_time = 0;
 static float auto_tune_peak_1 = 0.0f;
 static float auto_tune_peak_2 = 0.0f;
@@ -254,21 +254,34 @@ static float auto_tune_d_step = 2.0f;
 static float auto_tune_ku = 0.0f;
 static float auto_tune_tu = 0.0f;
 
+// 用于测量实际振荡周期的变量
+static uint32_t auto_tune_peak_timestamps[10];  // 存储峰值时间戳
+static float auto_tune_peak_values[10];         // 存储峰值
+static uint8_t auto_tune_total_peaks = 0;
+static bool auto_tune_last_direction_high = false;
+
 void PID_AutoTuneStart(float target_deviation) {
     auto_tune_active = true;
     auto_tune_target = target_deviation;
     auto_tune_start_time = to_ms_since_boot(get_absolute_time());
     auto_tune_peak_count = 0;
+    auto_tune_total_peaks = 0;
     auto_tune_peak_1 = 0.0f;
     auto_tune_peak_2 = 0.0f;
     auto_tune_output_high = false;
+    auto_tune_last_direction_high = false;
     auto_tune_ku = 0.0f;
     auto_tune_tu = 0.0f;
+    
+    // 清零时间戳和峰值数组
+    memset(auto_tune_peak_timestamps, 0, sizeof(auto_tune_peak_timestamps));
+    memset(auto_tune_peak_values, 0, sizeof(auto_tune_peak_values));
     
     // 重置PID状态
     PID_Reset();
     
-    printf("[PID_AUTOTUNE] Auto-tune started. Target: %.2f\n", target_deviation);
+    printf("[PID_AUTOTUNE] Auto-tune started (relay method with actual Tu measurement)\n");
+    printf("[PID_AUTOTUNE] Target: %.2f cm, Step: %.1f deg\n", target_deviation, auto_tune_d_step);
 }
 
 void PID_AutoTuneStep(float input) {
@@ -276,60 +289,123 @@ void PID_AutoTuneStep(float input) {
     
     // 计算误差
     float error = auto_tune_target - input;
+    bool current_direction_high = (error > 0);
     
-    // 继电控制：根据误差方向切换输出
-    if (error > 0) {
-        if (!auto_tune_output_high) {
-            // 从低到高
-            auto_tune_peak_count++;
+    // 检测过零点（方向改变）
+    if (current_direction_high != auto_tune_last_direction_high) {
+        // 记录峰值时间戳和值
+        if (auto_tune_total_peaks < 10) {
+            auto_tune_peak_timestamps[auto_tune_total_peaks] = to_ms_since_boot(get_absolute_time());
+            auto_tune_peak_values[auto_tune_total_peaks] = input;
+            auto_tune_total_peaks++;
             
-            if (auto_tune_peak_count == 1) {
-                auto_tune_peak_1 = input;
-            } else if (auto_tune_peak_count == 2) {
-                auto_tune_peak_2 = input;
-            }
+            printf("[PID_AUTOTUNE] Peak %d detected: value=%.2f cm, time=%u ms\n",
+                   auto_tune_total_peaks, input, auto_tune_peak_timestamps[auto_tune_total_peaks - 1]);
         }
-        auto_tune_output_high = true;
-    } else {
-        if (auto_tune_output_high) {
-            // 从高到低
-            auto_tune_peak_count++;
-            
-            if (auto_tune_peak_count == 1) {
-                auto_tune_peak_1 = input;
-            } else if (auto_tune_peak_count == 2) {
-                auto_tune_peak_2 = input;
-            }
+        
+        // 更新峰值计数（用于计算振幅）
+        auto_tune_peak_count++;
+        if (auto_tune_peak_count == 1) {
+            auto_tune_peak_1 = input;
+        } else if (auto_tune_peak_count == 2) {
+            auto_tune_peak_2 = input;
         }
-        auto_tune_output_high = false;
     }
     
-    // 当收集到足够的峰值时，计算PID参数
-    if (auto_tune_peak_count >= 3) {
+    auto_tune_last_direction_high = current_direction_high;
+    auto_tune_output_high = current_direction_high;
+    
+    // 当收集到足够的峰值时（至少3个完整周期 = 4个峰值）
+    if (auto_tune_total_peaks >= 4) {
+        // 计算实际振荡周期 Tu
+        // Tu = 两个相邻同向峰值之间的平均时间差
+        float total_period_ms = 0.0f;
+        uint8_t period_count = 0;
+        
+        // 计算同向峰值之间的时间差（跳过第一个，因为可能不稳定）
+        for (uint8_t i = 2; i < auto_tune_total_peaks - 1; i += 2) {
+            if (i + 2 < auto_tune_total_peaks) {
+                uint32_t period = auto_tune_peak_timestamps[i + 2] - auto_tune_peak_timestamps[i];
+                total_period_ms += (float)period;
+                period_count++;
+                
+                printf("[PID_AUTOTUNE] Period %d: %u ms\n", period_count, period);
+            }
+        }
+        
+        // 计算平均周期
+        if (period_count > 0) {
+            auto_tune_tu = (total_period_ms / (float)period_count) / 1000.0f;  // 转换为秒
+        } else if (auto_tune_total_peaks >= 2) {
+            // 备用：使用前两个峰值的时间差
+            uint32_t period = auto_tune_peak_timestamps[auto_tune_total_peaks - 1] - 
+                             auto_tune_peak_timestamps[auto_tune_total_peaks - 3];
+            auto_tune_tu = (float)period / 1000.0f;
+        } else {
+            // 最小保护值
+            auto_tune_tu = 0.3f;
+        }
+        
+        // 计算振幅
+        float amplitude = 0.0f;
+        if (auto_tune_total_peaks >= 4) {
+            // 使用多个周期的平均振幅
+            float total_amplitude = 0.0f;
+            uint8_t amp_count = 0;
+            
+            for (uint8_t i = 0; i < auto_tune_total_peaks - 1; i++) {
+                float amp = fabs(auto_tune_peak_values[i + 1] - auto_tune_peak_values[i]) / 2.0f;
+                if (amp > 0.01f) {
+                    total_amplitude += amp;
+                    amp_count++;
+                }
+            }
+            
+            if (amp_count > 0) {
+                amplitude = total_amplitude / (float)amp_count;
+            }
+        }
+        
+        // 如果没有足够的多周期数据，使用前两个峰值
+        if (amplitude < 0.01f && auto_tune_peak_count >= 2) {
+            amplitude = fabs(auto_tune_peak_2 - auto_tune_peak_1) / 2.0f;
+        }
+        
         // 计算最终增益 (Ziegler-Nichols方法)
         // Ku = 4*d_step / (pi * amplitude)
-        // Tu = 振荡周期
+        // Tu = 实际测量的振荡周期
         
-        float amplitude = fabs(auto_tune_peak_2 - auto_tune_peak_1) / 2.0f;
-        
-        if (amplitude > 0.01f) {
+        if (amplitude > 0.01f && auto_tune_tu > 0.01f) {
             auto_tune_ku = (4.0f * auto_tune_d_step) / (3.14159f * amplitude);
             
-            // 简化计算：假设振荡周期
-            auto_tune_tu = 0.5f;  // 假设0.5秒周期
-            
             // Ziegler-Nichols PID参数
+            // 对于PI控制: Kp = 0.45*Ku, Ki = 0.54*Ku/Tu
+            // 对于PID控制: Kp = 0.60*Ku, Ki = 1.20*Ku/Tu, Kd = 0.075*Ku*Tu
             auto_tune_kp = 0.6f * auto_tune_ku;
-            auto_tune_ki = 2.0f * auto_tune_kp / auto_tune_tu;
-            auto_tune_kd = auto_tune_kp * auto_tune_tu / 8.0f;
+            auto_tune_ki = 1.2f * auto_tune_ku / auto_tune_tu;
+            auto_tune_kd = 0.075f * auto_tune_ku * auto_tune_tu;
+        } else {
+            // 使用默认参数
+            auto_tune_kp = PID_KP_DEFAULT;
+            auto_tune_ki = PID_KI_DEFAULT;
+            auto_tune_kd = PID_KD_DEFAULT;
+            auto_tune_tu = 0.5f;
+            auto_tune_ku = auto_tune_kp / 0.6f;
         }
         
         auto_tune_active = false;
         
-        printf("[PID_AUTOTUNE] Auto-tune complete.\n");
-        printf("[PID_AUTOTUNE] Ku: %.3f, Tu: %.3f\n", auto_tune_ku, auto_tune_tu);
-        printf("[PID_AUTOTUNE] Recommended Kp: %.3f, Ki: %.3f, Kd: %.3f\n", 
-               auto_tune_kp, auto_tune_ki, auto_tune_kd);
+        printf("\n[PID_AUTOTUNE] ==========================================\n");
+        printf("[PID_AUTOTUNE] Auto-tune complete (with actual Tu measurement)\n");
+        printf("[PID_AUTOTUNE] Measured Tu: %.3f seconds\n", auto_tune_tu);
+        printf("[PID_AUTOTUNE] Amplitude:    %.3f cm\n", amplitude);
+        printf("[PID_AUTOTUNE] Ku:           %.3f\n", auto_tune_ku);
+        printf("[PID_AUTOTUNE] ------------------------------------------\n");
+        printf("[PID_AUTOTUNE] Recommended PID Parameters (Ziegler-Nichols):\n");
+        printf("[PID_AUTOTUNE]   Kp: %.3f\n", auto_tune_kp);
+        printf("[PID_AUTOTUNE]   Ki: %.3f\n", auto_tune_ki);
+        printf("[PID_AUTOTUNE]   Kd: %.3f\n", auto_tune_kd);
+        printf("[PID_AUTOTUNE] ==========================================\n\n");
     }
 }
 

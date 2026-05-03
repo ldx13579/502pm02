@@ -19,6 +19,8 @@ add_executable(pico_seeder
     src/sensor/infrared.c
     src/storage/sd_card.c
     src/control/pid_controller.c
+    src/control/steering_actuator.c
+    src/vision/ov7670.c
     src/vision/line_detection.c
 )
 
@@ -42,6 +44,7 @@ target_link_libraries(pico_seeder
     hardware_spi
     hardware_timer
     hardware_irq
+    hardware_i2c
     pico_multicore
 )
 
