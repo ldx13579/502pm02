@@ -14,9 +14,12 @@ add_executable(pico_seeder
     src/gps/nmea_parser.c
     src/motor/stepper.c
     src/motor/encoder.c
+    src/motor/ground_wheel.c
     src/seeder/seeder_logic.c
     src/sensor/infrared.c
     src/storage/sd_card.c
+    src/control/pid_controller.c
+    src/vision/line_detection.c
 )
 
 target_include_directories(pico_seeder PRIVATE
@@ -27,6 +30,8 @@ target_include_directories(pico_seeder PRIVATE
     src/seeder
     src/sensor
     src/storage
+    src/control
+    src/vision
 )
 
 target_link_libraries(pico_seeder

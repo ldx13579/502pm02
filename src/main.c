@@ -7,9 +7,12 @@
 #include "nmea_parser.h"
 #include "stepper.h"
 #include "encoder.h"
+#include "ground_wheel.h"
 #include "seeder_logic.h"
 #include "infrared.h"
 #include "sd_card.h"
+#include "pid_controller.h"
+#include "line_detection.h"
 
 // 状态LED闪烁间隔
 #define STATUS_LED_BLINK_INTERVAL 500
@@ -223,6 +226,15 @@ static void print_system_status(void) {
     printf("  Calibration:  %.3f\n", Encoder_GetCalibrationFactor());
     printf("  GPS Deviation: %.2f%%\n", Encoder_GetGPSEncoderDeviation());
     
+    // 地轮测速状态
+    printf("\nGround Wheel Status:\n");
+    printf("  Pulse Count:  %ld\n", Ground_Wheel_GetPulseCount());
+    printf("  Distance:     %.2f m\n", Ground_Wheel_GetDistanceCM() / 100.0f);
+    printf("  Raw Speed:    %.2f km/h\n", Ground_Wheel_GetRawSpeedKMH());
+    printf("  Filtered Speed: %.2f km/h\n", Ground_Wheel_GetSpeedKMH());
+    printf("  Calibration:  %.3f\n", Ground_Wheel_GetCalibrationFactor());
+    printf("  PPR:          %d\n", GROUND_WHEEL_ENCODER_PPR);
+    
     // 距离融合状态
     printf("\nDistance Fusion Status:\n");
     Fusion_State_t fusion_state = Seeder_Fusion_GetState();
@@ -257,6 +269,36 @@ static void print_system_status(void) {
     printf("  Current Heading: %.1f deg\n", navigation_data.current_heading);
     printf("  Target Heading:  %.1f deg\n", navigation_data.target_heading);
     
+    // 视觉行线检测状态
+    printf("\nVision Line Detection Status:\n");
+    printf("  Line Detected: %s\n", Line_Detection_IsLineDetected() ? "YES" : "NO");
+    printf("  Deviation:     %.2f cm\n", Line_Detection_GetDeviation());
+    printf("  Confidence:    %.2f\n", Line_Detection_GetConfidence());
+    printf("  Simulation:    %s\n", Line_Detection_IsSimulationEnabled() ? "Enabled" : "Disabled");
+    printf("  Threshold:     %d\n", Line_Detection_GetThreshold());
+    
+    // PID控制器状态
+    printf("\nPID Controller Status:\n");
+    float kp, ki, kd;
+    PID_GetTunings(&kp, &ki, &kd);
+    printf("  Kp:            %.3f\n", kp);
+    printf("  Ki:            %.3f\n", ki);
+    printf("  Kd:            %.3f\n", kd);
+    printf("  Setpoint:      %.1f cm\n", PID_GetSetpoint());
+    printf("  Error:         %.2f cm\n", PID_GetError());
+    printf("  Integral:      %.2f\n", PID_GetIntegral());
+    printf("  Derivative:    %.2f\n", PID_GetDerivative());
+    printf("  Output:        %.2f\n", PID_GetOutput());
+    printf("  Last Correction: %.2f deg\n", PID_GetLastCorrection());
+    printf("  In Dead Zone:  %s\n", PID_IsInDeadZone() ? "YES" : "NO");
+    
+    // 视觉纠偏目标
+    printf("\nTarget Deviation (for 1cm accuracy):\n");
+    printf("  Target:       ±%.1f cm\n", TARGET_ACCURACY_CM);
+    printf("  Max allowed:  ±%.1f cm\n", MAX_DEVIATION_CM);
+    printf("  Current:      %s\n", 
+           fabs(Line_Detection_GetDeviation()) <= TARGET_ACCURACY_CM ? "WITHIN TARGET" : "OUT OF TARGET");
+    
     // 播种状态
     printf("\nSeeder Status:\n");
     printf("  Total Seeds:   %u\n", Seeder_GetTotalSeeds());
@@ -290,6 +332,9 @@ static void print_system_status(void) {
 // 第二个核心运行的函数 - 用于处理传感器和电机控制
 static void core1_main(void) {
     while (true) {
+        // 更新地轮测速（高优先级，需要高频更新）
+        Ground_Wheel_Update();
+        
         // 更新红外传感器
         IR_Update();
         
@@ -333,7 +378,7 @@ int main(void) {
     printf("\n");
     printf("========================================\n");
     printf("  Pico Automatic Seeder Controller\n");
-    printf("  Version: 2.1.0 (Enhanced Navigation)\n");
+    printf("  Version: 3.0.0 (Vision + Ground Wheel)\n");
     printf("========================================\n\n");
     
     // 初始化配置
@@ -356,6 +401,14 @@ int main(void) {
     printf("[INIT]   PPR:           %d\n", ENCODER_PPR);
     printf("[INIT]   Wheel diameter: %.1f cm\n", WHEEL_DIAMETER_CM);
     
+    // 初始化地轮测速
+    printf("[INIT] Initializing ground wheel encoder...\n");
+    Ground_Wheel_Init();
+    printf("[INIT] Ground wheel encoder initialized\n");
+    printf("[INIT]   PPR:           %d\n", GROUND_WHEEL_ENCODER_PPR);
+    printf("[INIT]   Wheel diameter: %.1f cm\n", GROUND_WHEEL_DIAMETER_CM);
+    printf("[INIT]   Filter alpha:  %.2f\n", SPEED_FILTER_ALPHA);
+    
     // 初始化步进电机
     printf("[INIT] Initializing stepper motors...\n");
     Stepper_Init();
@@ -374,6 +427,25 @@ int main(void) {
     } else {
         printf("[INIT] SD card not ready (will use buffer)\n");
     }
+    
+    // 初始化PID控制器
+    printf("[INIT] Initializing PID controller...\n");
+    PID_Init();
+    printf("[INIT] PID controller initialized\n");
+    printf("[INIT]   Kp:            %.3f\n", PID_KP_DEFAULT);
+    printf("[INIT]   Ki:            %.3f\n", PID_KI_DEFAULT);
+    printf("[INIT]   Kd:            %.3f\n", PID_KD_DEFAULT);
+    printf("[INIT]   Target:        %.1f cm\n", TARGET_DEVIATION_CM);
+    printf("[INIT]   Dead zone:     %.1f cm\n", PID_DEAD_ZONE);
+    
+    // 初始化视觉行线检测
+    printf("[INIT] Initializing line detection...\n");
+    Line_Detection_Init();
+    printf("[INIT] Line detection initialized\n");
+    printf("[INIT]   Image size:    %dx%d\n", IMAGE_WIDTH, IMAGE_HEIGHT);
+    printf("[INIT]   ROI:           y=%d, height=%d\n", IMAGE_ROI_Y_START, IMAGE_ROI_Y_HEIGHT);
+    printf("[INIT]   Threshold:     %d\n", IMAGE_BINARY_THRESHOLD);
+    printf("[INIT]   Simulation:    Enabled\n");
     
     // 初始化播种逻辑
     printf("[INIT] Initializing seeder logic...\n");
@@ -405,12 +477,43 @@ int main(void) {
     printf("[INFO]   - CSV output with status markers for heatmap\n");
     printf("[INFO]   - Exponential sliding average distance fusion\n");
     printf("[INFO]   - Pending replant check in main loop\n");
-    printf("[INFO]   - Same position record update instead of new record\n\n");
+    printf("[INFO]   - Same position record update instead of new record\n");
+    printf("[INFO]   - Ground wheel speed sensor (replaces GPS speed)\n");
+    printf("[INFO]   - PID controller for line correction\n");
+    printf("[INFO]   - Vision line detection (OV7670 compatible)\n");
+    printf("[INFO]   - Target accuracy: ±1cm (from ±5cm)\n\n");
     
     // 主循环
     while (true) {
         // 更新播种逻辑 (处理GPS和播种计算)
         Seeder_Update();
+        
+        // ========== 新功能：视觉行线纠偏 ==========
+        // 更新行线检测
+        Line_Detection_Update();
+        
+        // 如果检测到行线，进行PID纠偏
+        if (Line_Detection_IsLineDetected() && Seeder_GetState() == SEEDER_STATE_SEEDING) {
+            float deviation = Line_Detection_GetDeviation();
+            
+            // 只在偏差超过死区时进行纠偏
+            if (fabs(deviation) > PID_DEAD_ZONE) {
+                // 计算PID修正量
+                float correction = PID_ComputeLineCorrection(deviation);
+                
+                // 输出纠偏信息
+                static absolute_time_t last_correction_time = {0};
+                if (absolute_time_diff_us(last_correction_time, get_absolute_time()) >= 500000) {
+                    printf("[VISION] Deviation: %.2f cm, Correction: %.2f deg\n", 
+                           deviation, correction);
+                    last_correction_time = get_absolute_time();
+                }
+                
+                // 更新导航数据中的视觉纠偏
+                navigation_data.vision_correction = correction;
+            }
+        }
+        // ========== 视觉行线纠偏结束 ==========
         
         // ========== 新功能：补种标志检查 ==========
         // 检查是否有待处理的补种，一旦置位就立即触发

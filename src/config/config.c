@@ -7,6 +7,10 @@ Seeder_Status_t seeder_status;
 Encoder_Data_t encoder_data;
 Navigation_Data_t navigation_data;
 Fusion_Data_t fusion_data;
+Ground_Wheel_Data_t ground_wheel_data;
+PID_Controller_t pid_controller;
+Line_Detection_Result_t line_detection_result;
+Vision_State_t vision_state;
 
 void Config_Init(void) {
     // 初始化播种配置为默认值
@@ -42,6 +46,8 @@ void Config_Init(void) {
     navigation_data.next_row_start_lon = 0.0;
     navigation_data.row_end_lat = 0.0;
     navigation_data.row_end_lon = 0.0;
+    navigation_data.vision_correction = 0.0f;
+    navigation_data.vision_active = false;
     
     // 初始化融合数据
     fusion_data.state = FUSION_STATE_GPS_ONLY;
@@ -54,6 +60,36 @@ void Config_Init(void) {
     fusion_data.encoder_offset = 0.0f;
     fusion_data.correction_offset = 0.0f;
     fusion_data.gps_was_good = true;
+    
+    // 初始化地轮测速数据
+    memset(&ground_wheel_data, 0, sizeof(Ground_Wheel_Data_t));
+    ground_wheel_data.valid = false;
+    
+    // 初始化PID控制器
+    pid_controller.kp = PID_KP_DEFAULT;
+    pid_controller.ki = PID_KI_DEFAULT;
+    pid_controller.kd = PID_KD_DEFAULT;
+    pid_controller.setpoint = TARGET_DEVIATION_CM;
+    pid_controller.input = 0.0f;
+    pid_controller.output = 0.0f;
+    pid_controller.integral = 0.0f;
+    pid_controller.last_error = 0.0f;
+    pid_controller.derivative = 0.0f;
+    pid_controller.output_max = PID_OUTPUT_MAX;
+    pid_controller.output_min = PID_OUTPUT_MIN;
+    pid_controller.integral_max = PID_INTEGRAL_MAX;
+    pid_controller.dead_zone = PID_DEAD_ZONE;
+    pid_controller.last_update_time = 0;
+    
+    // 初始化行线检测结果
+    line_detection_result.deviation_cm = 0.0f;
+    line_detection_result.confidence = 0.0f;
+    line_detection_result.detected = false;
+    line_detection_result.line_position = IMAGE_WIDTH / 2;
+    line_detection_result.angle = 0.0f;
+    
+    // 初始化视觉状态
+    vision_state = VISION_STATE_IDLE;
 }
 
 void Config_SetRowSpacing(float spacing) {

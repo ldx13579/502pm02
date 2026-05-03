@@ -4,6 +4,7 @@
 #include "pico/stdlib.h"
 #include "stepper.h"
 #include "encoder.h"
+#include "ground_wheel.h"
 
 // 圆周率常量
 #ifndef PI
@@ -327,14 +328,25 @@ float Seeder_GetCurrentDistance(void) {
 }
 
 float Seeder_GetCurrentSpeed(void) {
-    // 优先使用GPS速度
+    // 优先使用地轮测速（最准确，不受颠簸影响）
+    float ground_speed = Ground_Wheel_GetSpeedKMH();
+    if (ground_speed > 0.1f) {
+        return ground_speed;
+    }
+    
+    // 其次使用行进轮编码器
+    float encoder_speed = Encoder_GetSpeedKMH();
+    if (encoder_speed > 0.1f) {
+        return encoder_speed;
+    }
+    
+    // 最后使用GPS速度（最不准确，受卫星信号影响）
     GPS_Data_t current_gps;
     if (GPS_GetData(&current_gps) && current_gps.valid && current_gps.speed > 0.1f) {
         return current_gps.speed;
     }
     
-    // 否则使用编码器速度
-    return Encoder_GetSpeedKMH();
+    return 0.0f;
 }
 
 void Seeder_UpdateDistanceFusion(float gps_delta_m, float encoder_delta_m, uint8_t satellite_count) {

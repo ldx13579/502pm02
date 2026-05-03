@@ -20,11 +20,18 @@
 #define AUX_DIR_PIN       6
 #define AUX_ENABLE_PIN    7
 
-// 电机编码器配置
+// 电机编码器配置 (行进轮)
 #define ENCODER_A_PIN     14
 #define ENCODER_B_PIN     15
 #define ENCODER_PPR       200      // 编码器每转脉冲数
 #define WHEEL_DIAMETER_CM 50.0f    // 行进轮直径 (厘米)
+
+// 地轮测速配置 (高精度)
+#define GROUND_WHEEL_ENCODER_A_PIN 16  // 地轮编码器A相
+#define GROUND_WHEEL_ENCODER_B_PIN 17  // 地轮编码器B相
+#define GROUND_WHEEL_ENCODER_PPR 400  // 地轮编码器每转脉冲数 (更高精度)
+#define GROUND_WHEEL_DIAMETER_CM 30.0f  // 地轮直径 (厘米)
+#define SPEED_FILTER_ALPHA 0.2f     // 速度滤波系数
 
 // 红外对射传感器配置
 #define IR_SENSOR_LEFT_PIN  8
@@ -36,6 +43,40 @@
 #define SD_MOSI_PIN       11
 #define SD_MISO_PIN       12
 #define SD_CS_PIN         13
+
+// OV7670摄像头配置
+#define OV7670_SDA_PIN    18     // I2C SDA
+#define OV7670_SCL_PIN    19     // I2C SCL
+#define OV7670_VSYNC_PIN  20     // 场同步
+#define OV7670_HREF_PIN   21     // 行有效
+#define OV7670_PCLK_PIN    22     // 像素时钟
+#define OV7670_D0_PIN      0      // 数据引脚从GP0开始 (需要调整)
+
+// 摄像头参数
+#define OV7670_XCLK_PIN   26     // 摄像头时钟输出
+#define OV7670_RESET_PIN  27     // 复位引脚
+#define OV7670_PWDN_PIN   28     // 掉电引脚
+
+// 图像参数
+#define IMAGE_WIDTH        160    // 图像宽度
+#define IMAGE_HEIGHT       120    // 图像高度
+#define IMAGE_ROI_Y_START   40    // 感兴趣区域起始行
+#define IMAGE_ROI_Y_HEIGHT  80     // 感兴趣区域高度
+#define IMAGE_BINARY_THRESHOLD 128  // 二值化阈值
+
+// PID控制器配置
+#define PID_KP_DEFAULT     2.0f   // 默认比例增益
+#define PID_KI_DEFAULT     0.1f   // 默认积分增益
+#define PID_KD_DEFAULT     0.5f   // 默认微分增益
+#define PID_OUTPUT_MAX     10.0f  // 最大输出 (度)
+#define PID_OUTPUT_MIN     -10.0f // 最小输出 (度)
+#define PID_INTEGRAL_MAX   50.0f  // 积分项最大值
+#define PID_DEAD_ZONE      0.5f   // 死区 (厘米)
+
+// 行线纠偏目标
+#define TARGET_DEVIATION_CM  0.0f   // 目标偏差 (中心)
+#define MAX_DEVIATION_CM     5.0f   // 最大允许偏差
+#define TARGET_ACCURACY_CM  1.0f   // 目标精度
 
 // 播种参数配置
 #define DEFAULT_ROW_SPACING     50.0f   // 默认行距 (厘米)
@@ -87,6 +128,47 @@ typedef enum {
     FUSION_STATE_CORRECTING      // GPS恢复后校正中
 } Fusion_State_t;
 
+// 机器视觉状态
+typedef enum {
+    VISION_STATE_IDLE,
+    VISION_STATE_INITIALIZING,
+    VISION_STATE_CAPTURING,
+    VISION_STATE_PROCESSING,
+    VISION_STATE_RUNNING,
+    VISION_STATE_ERROR
+} Vision_State_t;
+
+// PID控制器数据结构
+typedef struct {
+    float kp;                    // 比例增益
+    float ki;                    // 积分增益
+    float kd;                    // 微分增益
+    
+    float setpoint;              // 目标值
+    float input;                 // 当前值
+    float output;                // 输出值
+    
+    float integral;              // 积分项
+    float last_error;           // 上次误差
+    float derivative;            // 微分项
+    
+    float output_max;           // 最大输出
+    float output_min;           // 最小输出
+    float integral_max;         // 积分项最大值
+    float dead_zone;            // 死区
+    
+    uint32_t last_update_time;   // 上次更新时间
+} PID_Controller_t;
+
+// 行线检测结果
+typedef struct {
+    float deviation_cm;           // 偏差 (厘米)
+    float confidence;             // 检测置信度
+    bool detected;             // 是否检测到行线
+    uint16_t line_position;     // 行线在图像中的位置
+    float angle;              // 行线角度
+} Line_Detection_Result_t;
+
 // 编码器数据结构
 typedef struct {
     int32_t pulse_count;         // 脉冲计数
@@ -96,6 +178,24 @@ typedef struct {
     uint32_t last_update_time;   // 上次更新时间
     bool direction;              // 旋转方向
 } Encoder_Data_t;
+
+// 地轮测速数据结构 (高精度)
+typedef struct {
+    int32_t pulse_count;         // 脉冲计数
+    int32_t last_pulse_count;    // 上次脉冲计数
+    
+    float distance_cm;           // 累计距离 (厘米)
+    float speed_cm_s;            // 当前速度 (厘米/秒)
+    float speed_kmh;           // 当前速度 (公里/小时)
+    float filtered_speed_cm_s;  // 滤波后的速度
+    float filtered_speed_kmh; // 滤波后的速度
+    
+    uint32_t last_update_time;   // 上次更新时间
+    uint32_t pulse_timestamp;      // 脉冲时间戳
+    
+    bool direction;              // 旋转方向
+    bool valid;                // 数据有效性
+} Ground_Wheel_Data_t;
 
 // 导航数据结构
 typedef struct {
@@ -111,6 +211,10 @@ typedef struct {
     double next_row_start_lon;   // 下一行起点经度
     double row_end_lat;          // 当前行终点纬度
     double row_end_lon;          // 当前行终点经度
+    
+    // 视觉纠偏
+    float vision_correction;     // 视觉纠偏输出
+    bool vision_active;          // 视觉是否激活
 } Navigation_Data_t;
 
 // 距离融合数据结构
@@ -177,6 +281,10 @@ extern Seeder_Status_t seeder_status;
 extern Encoder_Data_t encoder_data;
 extern Navigation_Data_t navigation_data;
 extern Fusion_Data_t fusion_data;
+extern Ground_Wheel_Data_t ground_wheel_data;
+extern PID_Controller_t pid_controller;
+extern Line_Detection_Result_t line_detection_result;
+extern Vision_State_t vision_state;
 
 // 函数声明
 void Config_Init(void);
