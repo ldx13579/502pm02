@@ -573,17 +573,17 @@ int main(void) {
                     float correction = PID_ComputeLineCorrection(deviation);
                     
                     // ========== 关键：将PID输出写入转向执行器目标角度寄存器 ==========
-                    // 使用寄存器接口，实现闭环方向修正回路
-                    Steering_WriteRegister(STEERING_REG_TARGET_ANGLE, correction);
-                    
-                    // 或者使用专用接口
-                    // Steering_ApplyPIDOutput(correction);
+                    // 使用 Steering_ApplyPIDOutput 接口
+                    float last_correction = PID_GetLastCorrection();
+                    Steering_ApplyPIDOutput(last_correction);
                     
                     // 输出纠偏信息
                     static absolute_time_t last_correction_time = {0};
                     if (absolute_time_diff_us(last_correction_time, get_absolute_time()) >= 500000) {
                         printf("[VISION-PID] Deviation: %.2f cm, Correction: %.2f deg\n", 
                                deviation, correction);
+                        printf("[VISION-PID] LastCorrection: %.2f deg, Applied via Steering_ApplyPIDOutput\n",
+                               last_correction);
                         printf("[VISION-PID] Register: TARGET=%.2f, CURRENT=%.2f\n",
                                Steering_ReadRegister(STEERING_REG_TARGET_ANGLE),
                                Steering_ReadRegister(STEERING_REG_CURRENT_ANGLE));
@@ -591,11 +591,10 @@ int main(void) {
                     }
                     
                     // 更新导航数据中的视觉纠偏
-                    navigation_data.vision_correction = correction;
+                    navigation_data.vision_correction = last_correction;
                 } else {
-                    // 在死区内，保持中心位置
+                    // 在死区内，保持当前位置或平滑回到中心
                     // Steering_SetTargetAngle(0.0f);
-                    // 或者让PID保持当前输出
                 }
             }
         } else {

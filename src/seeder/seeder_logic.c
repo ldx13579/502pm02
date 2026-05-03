@@ -329,23 +329,26 @@ float Seeder_GetCurrentDistance(void) {
 
 float Seeder_GetCurrentSpeed(void) {
     // 优先使用地轮测速（最准确，不受颠簸影响）
-    float ground_speed = Ground_Wheel_GetSpeedKMH();
-    if (ground_speed > 0.1f) {
-        return ground_speed;
+    // 仅在地轮传感器有效时使用
+    if (Ground_Wheel_IsValid()) {
+        float ground_speed = Ground_Wheel_GetSpeedKMH();
+        if (ground_speed > 0.1f) {
+            return ground_speed;
+        }
+        // 即使速度为0，只要传感器有效也返回0（表示静止）
+        return 0.0f;
     }
     
-    // 其次使用行进轮编码器
-    float encoder_speed = Encoder_GetSpeedKMH();
-    if (encoder_speed > 0.1f) {
-        return encoder_speed;
-    }
-    
-    // 最后使用GPS速度（最不准确，受卫星信号影响）
+    // 地轮传感器无效时，回退至GPS速度
     GPS_Data_t current_gps;
-    if (GPS_GetData(&current_gps) && current_gps.valid && current_gps.speed > 0.1f) {
-        return current_gps.speed;
+    if (GPS_GetData(&current_gps) && current_gps.valid) {
+        if (current_gps.speed > 0.1f) {
+            return current_gps.speed;
+        }
+        return 0.0f;
     }
     
+    // 都无效时返回0
     return 0.0f;
 }
 

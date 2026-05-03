@@ -3,6 +3,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "pico/stdlib.h"
+#include "ov7670.h"
 
 // 静态变量
 static Line_Detection_State_t detection_state = LINE_DET_STATE_IDLE;
@@ -47,11 +48,19 @@ void Line_Detection_Init(void) {
     binary_threshold = IMAGE_BINARY_THRESHOLD;
     pixels_per_cm = 10.0f;
     
+    // 初始化OV7670摄像头
+    OV7670_Init();
+    
     detection_state = LINE_DET_STATE_RUNNING;
     
     printf("[LINE_DETECTION] Line detection initialized\n");
     printf("[LINE_DETECTION] Image size: %dx%d\n", IMAGE_WIDTH, IMAGE_HEIGHT);
     printf("[LINE_DETECTION] ROI: y=%d, height=%d\n", IMAGE_ROI_Y_START, IMAGE_ROI_Y_HEIGHT);
+    if (simulation_enabled) {
+        printf("[LINE_DETECTION] Mode: Simulation\n");
+    } else {
+        printf("[LINE_DETECTION] Mode: Hardware (OV7670)\n");
+    }
 }
 
 void Line_Detection_Update(void) {
@@ -59,7 +68,7 @@ void Line_Detection_Update(void) {
         return;
     }
     
-    detection_state = LINE_DET_STATE_PROCESSING;
+    detection_state = LINE_DET_STATE_CAPTURING;
     
     if (simulation_enabled) {
         // 模拟模式：生成模拟的检测结果
@@ -71,10 +80,48 @@ void Line_Detection_Update(void) {
         detection_result.left_edge = detection_result.center_position - 5;
         detection_result.right_edge = detection_result.center_position + 5;
     } else {
-        // 实际模式：使用真实图像（需要OV7670硬件）
-        // 这里需要从OV7670获取图像
-        detection_result.detected = false;
-        detection_result.confidence = 0.0f;
+        // 实际模式：使用OV7670采集图像并进行行线检测
+        
+        // ========== 视觉导航更新流程 ==========
+        // 1. 调用 OV7670_CaptureGrayscale 采集灰度图像
+        detection_state = LINE_DET_STATE_CAPTURING;
+        
+        bool capture_success = OV7670_CaptureGrayscale(gray_buffer, sizeof(gray_buffer));
+        
+        if (capture_success) {
+            detection_state = LINE_DET_STATE_PROCESSING;
+            
+            // 2. 二值化处理
+            Line_Detection_Binarize(gray_buffer, binary_buffer, binary_threshold);
+            
+            // 3. 边缘检测
+            Line_Detection_EdgeDetection(binary_buffer, edge_buffer);
+            
+            // 4. 行线检测
+            bool line_found = Line_Detection_FindLine(edge_buffer, &detection_result);
+            
+            if (line_found) {
+                // 检测到行线
+                detection_result.detected = true;
+                
+                // 计算偏差
+                detection_result.deviation_cm = Line_Detection_CalculateDeviation(
+                    detection_result.center_position, IMAGE_WIDTH / 2, pixels_per_cm
+                );
+            } else {
+                // 未检测到行线
+                detection_result.detected = false;
+                detection_result.confidence = 0.0f;
+                detection_result.deviation_cm = 0.0f;
+            }
+        } else {
+            // 图像采集失败
+            printf("[LINE_DETECTION] Warning: OV7670 capture failed: %s\n", OV7670_GetError());
+            detection_result.detected = false;
+            detection_result.confidence = 0.0f;
+            detection_result.deviation_cm = 0.0f;
+        }
+        // ========== 视觉导航更新流程结束 ==========
     }
     
     // 更新全局检测结果

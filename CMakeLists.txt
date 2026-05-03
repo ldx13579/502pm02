@@ -20,6 +20,7 @@ add_executable(pico_seeder
     src/storage/sd_card.c
     src/control/pid_controller.c
     src/control/steering_actuator.c
+    src/vision/ov7670.c
     src/vision/line_detection.c
 )
 

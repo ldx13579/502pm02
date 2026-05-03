@@ -438,9 +438,9 @@ void PID_AutoTuneStep(float input) {
             printf("[PID_AUTOTUNE]   Recommended Ki: %.3f\n", auto_tune_ki);
             printf("[PID_AUTOTUNE]   Recommended Kd: %.3f\n", auto_tune_kd);
             
-            // 可选的：自动应用这些参数
-            // PID_SetTunings(auto_tune_kp, auto_tune_ki, auto_tune_kd);
-            // printf("[PID_AUTOTUNE] Parameters auto-applied\n");
+            // 自动应用这些参数
+            PID_SetTunings(auto_tune_kp, auto_tune_ki, auto_tune_kd);
+            printf("[PID_AUTOTUNE] Parameters auto-applied to PID controller\n");
         } else {
             printf("[PID_AUTOTUNE] Error: Invalid amplitude or period\n");
             printf("[PID_AUTOTUNE] Using fallback parameters\n");
