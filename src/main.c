@@ -6,8 +6,10 @@
 #include "config.h"
 #include "nmea_parser.h"
 #include "stepper.h"
+#include "encoder.h"
 #include "seeder_logic.h"
 #include "infrared.h"
+#include "sd_card.h"
 
 // 状态LED闪烁间隔
 #define STATUS_LED_BLINK_INTERVAL 500
@@ -18,6 +20,26 @@ static bool led_state = false;
 
 // 前一次状态输出时间
 static absolute_time_t last_status_time;
+
+// 前一次SD刷新时间
+static absolute_time_t last_sd_flush_time;
+
+// 转向回调函数
+static void on_turn_triggered(void) {
+    printf("[TURN] Turn triggered at row end!\n");
+    
+    // 记录转向点
+    GPS_Data_t current_gps;
+    if (GPS_GetData(&current_gps) && current_gps.valid) {
+        SD_WriteTurnPoint(current_gps.latitude, current_gps.longitude, navigation_data.row_number);
+    }
+    
+    // 这里可以添加实际的转向控制逻辑
+    // 例如：控制转向电机、暂停播种等
+    
+    // 简化处理：完成转向
+    Seeder_CompleteTurn();
+}
 
 // 状态回调函数
 static void on_seeder_state_change(Seeder_State_t state) {
@@ -39,6 +61,9 @@ static void on_seeder_state_change(Seeder_State_t state) {
         case SEEDER_STATE_REPLANTING:
             state_str = "REPLANTING";
             break;
+        case SEEDER_STATE_TURNING:
+            state_str = "TURNING";
+            break;
         case SEEDER_STATE_ERROR:
             state_str = "ERROR";
             break;
@@ -48,28 +73,67 @@ static void on_seeder_state_change(Seeder_State_t state) {
     }
     
     printf("[STATE] Seeder state changed to: %s\n", state_str);
+    
+    // 状态改变时刷新SD卡
+    if (SD_GetPendingRecordCount() > 0) {
+        SD_FlushRecords();
+    }
 }
 
 // 播种事件回调函数
 static void on_seed_event(Seed_Event_t event, double lat, double lon) {
     const char *event_str;
+    Seed_Status_t record_status = SEED_STATUS_NORMAL;
     
     switch (event) {
         case SEED_EVENT_PLANT:
             event_str = "PLANT";
+            record_status = SEED_STATUS_NORMAL;
             break;
         case SEED_EVENT_MISS:
             event_str = "MISS";
+            record_status = SEED_STATUS_MISSED;
             break;
+        case SEED_EVENT_RETRY:
+            event_str = "RETRY";
+            // 重试不立即记录，等待结果
+            return;
         case SEED_EVENT_REPLANT:
             event_str = "REPLANT";
+            record_status = SEED_STATUS_REPLANTED;
+            break;
+        case SEED_EVENT_TURN:
+            event_str = "TURN";
+            record_status = SEED_STATUS_TURN_POINT;
             break;
         default:
             event_str = "UNKNOWN";
-            break;
+            return;
     }
     
     printf("[EVENT] Seed event: %s at (%.6f, %.6f)\n", event_str, lat, lon);
+    
+    // 写入SD卡记录
+    if (event == SEED_EVENT_PLANT || event == SEED_EVENT_MISS || 
+        event == SEED_EVENT_REPLANT || event == SEED_EVENT_TURN) {
+        Seed_Record_Extended_t record;
+        record.latitude = lat;
+        record.longitude = lon;
+        record.status = record_status;
+        record.row_number = navigation_data.row_number;
+        record.sequence_number = 0;  // 由SD模块自动分配
+        record.timestamp = to_ms_since_boot(get_absolute_time());
+        
+        // 估算GPS精度
+        GPS_Data_t current_gps;
+        if (GPS_GetData(&current_gps) && current_gps.valid) {
+            record.gps_accuracy = 10.0f / (float)current_gps.satellites;
+        } else {
+            record.gps_accuracy = 99.9f;
+        }
+        
+        SD_WriteSeedRecord(&record);
+    }
 }
 
 // 红外传感器检测回调函数
@@ -82,6 +146,9 @@ static void on_ir_detection(IR_SensorPosition_t sensor, bool detected) {
     // 通知播种逻辑模块
     if (Seeder_GetState() == SEEDER_STATE_SEEDING) {
         Seeder_HandleSeedDetection(detected);
+        
+        // 如果检测到成功，不需要立即补种
+        // 如果检测到失败，播种逻辑会处理重试和补种
     }
 }
 
@@ -100,6 +167,9 @@ static void update_status_led(void) {
             break;
         case SEEDER_STATE_SEEDING:
             blink_interval = 200;   // 快闪
+            break;
+        case SEEDER_STATE_TURNING:
+            blink_interval = 150;   // 转向时更快
             break;
         case SEEDER_STATE_ERROR:
             blink_interval = 100;   // 极快闪
@@ -137,23 +207,56 @@ static void print_system_status(void) {
         printf("  Latitude:  %.6f\n", gps_data.latitude);
         printf("  Longitude: %.6f\n", gps_data.longitude);
         printf("  Speed:     %.2f km/h\n", gps_data.speed);
+        printf("  Heading:   %.1f deg\n", gps_data.heading);
         printf("  Altitude:  %.2f m\n", gps_data.altitude);
         printf("  Satellites: %u\n", gps_data.satellites);
     } else {
         printf("GPS Status: NO FIX\n");
     }
     
+    // 编码器状态
+    printf("\nEncoder Status:\n");
+    printf("  Pulse Count:  %ld\n", Encoder_GetPulseCount());
+    printf("  Distance:     %.2f m\n", Encoder_GetDistanceCM() / 100.0f);
+    printf("  Speed:        %.2f km/h\n", Encoder_GetSpeedKMH());
+    printf("  Direction:    %s\n", Encoder_GetDirection() == ENCODER_DIR_FORWARD ? "Forward" : "Backward");
+    printf("  Calibration:  %.3f\n", Encoder_GetCalibrationFactor());
+    printf("  GPS Deviation: %.2f%%\n", Encoder_GetGPSEncoderDeviation());
+    
+    // 导航状态
+    printf("\nNavigation Status:\n");
+    printf("  Current Row:   %u\n", navigation_data.row_number);
+    printf("  Row Progress:  %.1f/%.1f m\n", 
+           seeder_calc.total_row_distance, seeder_config.row_length);
+    printf("  At Turn Point: %s\n", navigation_data.at_turn_point ? "YES" : "NO");
+    printf("  Turning:       %s\n", navigation_data.turning ? "YES" : "NO");
+    printf("  Target Heading: %.1f deg\n", navigation_data.target_heading);
+    
+    // 播种状态
     printf("\nSeeder Status:\n");
     printf("  Total Seeds:   %u\n", Seeder_GetTotalSeeds());
     printf("  Missed Seeds:  %u\n", Seeder_GetMissedSeeds());
     printf("  Replanted:     %u\n", Seeder_GetReplantedSeeds());
+    printf("  Retry Attempts: %u\n", seeder_status.retry_attempts);
     printf("  Current Speed: %.2f km/h\n", seeder_status.current_speed);
+    printf("  Distance to Next Seed: %.1f cm\n", seeder_calc.distance_to_next_seed);
     
+    // IR传感器
     printf("\nIR Sensors:\n");
     printf("  Left:  Detections=%u, Misses=%u\n", 
            IR_GetDetectionCount(IR_SENSOR_LEFT), IR_GetMissCount(IR_SENSOR_LEFT));
     printf("  Right: Detections=%u, Misses=%u\n", 
            IR_GetDetectionCount(IR_SENSOR_RIGHT), IR_GetMissCount(IR_SENSOR_RIGHT));
+    
+    // SD卡状态
+    printf("\nSD Card Status:\n");
+    printf("  Ready:         %s\n", SD_IsReady() ? "YES" : "NO");
+    printf("  Pending Records: %u\n", SD_GetPendingRecordCount());
+    printf("  Last Error:    %s\n", SD_GetLastError()[0] ? SD_GetLastError() : "None");
+    
+    // 距离来源
+    printf("\nDistance Source:\n");
+    printf("  Using GPS:     %s\n", seeder_calc.use_gps_distance ? "YES" : "NO (Encoder)");
     
     printf("====================================\n\n");
 }
@@ -177,6 +280,14 @@ static void core1_main(void) {
             IR_ResetDetection();
         }
         
+        // 定期刷新SD卡缓冲（每5秒）
+        if (absolute_time_diff_us(last_sd_flush_time, get_absolute_time()) >= 5000000) {
+            if (SD_GetPendingRecordCount() > 0) {
+                SD_FlushRecords();
+            }
+            last_sd_flush_time = get_absolute_time();
+        }
+        
         sleep_ms(1);
     }
 }
@@ -196,18 +307,28 @@ int main(void) {
     printf("\n");
     printf("========================================\n");
     printf("  Pico Automatic Seeder Controller\n");
-    printf("  Version: 1.0.0\n");
+    printf("  Version: 2.0.0 (Enhanced)\n");
     printf("========================================\n\n");
     
     // 初始化配置
     printf("[INIT] Initializing configuration...\n");
     Config_Init();
     printf("[INIT] Configuration initialized\n");
+    printf("[INIT]   Row spacing:   %.1f cm\n", seeder_config.row_spacing);
+    printf("[INIT]   Plant spacing: %.1f cm\n", seeder_config.plant_spacing);
+    printf("[INIT]   Row length:    %.1f m\n", seeder_config.row_length);
     
     // 初始化GPS模块
     printf("[INIT] Initializing GPS module...\n");
     GPS_Init();
     printf("[INIT] GPS module initialized\n");
+    
+    // 初始化编码器
+    printf("[INIT] Initializing encoder...\n");
+    Encoder_Init();
+    printf("[INIT] Encoder initialized\n");
+    printf("[INIT]   PPR:           %d\n", ENCODER_PPR);
+    printf("[INIT]   Wheel diameter: %.1f cm\n", WHEEL_DIAMETER_CM);
     
     // 初始化步进电机
     printf("[INIT] Initializing stepper motors...\n");
@@ -219,6 +340,15 @@ int main(void) {
     IR_Init();
     printf("[INIT] Infrared sensors initialized\n");
     
+    // 初始化SD卡
+    printf("[INIT] Initializing SD card...\n");
+    SD_Init();
+    if (SD_IsReady()) {
+        printf("[INIT] SD card ready\n");
+    } else {
+        printf("[INIT] SD card not ready (will use buffer)\n");
+    }
+    
     // 初始化播种逻辑
     printf("[INIT] Initializing seeder logic...\n");
     Seeder_Init();
@@ -227,18 +357,26 @@ int main(void) {
     // 注册回调函数
     Seeder_SetStateCallback(on_seeder_state_change);
     Seeder_SetSeedEventCallback(on_seed_event);
+    Seeder_SetTurnCallback(on_turn_triggered);
     IR_SetDetectionCallback(on_ir_detection);
     
     // 初始化时间戳
     last_led_time = get_absolute_time();
     last_status_time = get_absolute_time();
+    last_sd_flush_time = get_absolute_time();
     
     // 启动第二个核心
     printf("[INIT] Starting core 1 for sensor processing...\n");
     multicore_launch_core1(core1_main);
     printf("[INIT] Core 1 started\n");
     
-    printf("\n[READY] System ready. Waiting for GPS fix...\n\n");
+    printf("\n[READY] System ready. Waiting for GPS fix...\n");
+    printf("[INFO] Features enabled:\n");
+    printf("[INFO]   - Encoder distance calibration\n");
+    printf("[INFO]   - Immediate retry on first miss\n");
+    printf("[INFO]   - Immediate replant with total sync\n");
+    printf("[INFO]   - Row navigation with turn detection\n");
+    printf("[INFO]   - CSV output with status markers for heatmap\n\n");
     
     // 主循环
     while (true) {
@@ -250,13 +388,6 @@ int main(void) {
         
         // 输出系统状态
         print_system_status();
-        
-        // 检查是否需要启动检测定时器
-        Seeder_State_t state = Seeder_GetState();
-        if (state == SEEDER_STATE_SEEDING) {
-            // 每次播种后启动检测定时器
-            // 这里简化处理，实际应在播种触发后启动
-        }
         
         sleep_ms(10);
     }

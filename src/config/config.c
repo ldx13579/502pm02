@@ -1,13 +1,17 @@
 #include "config.h"
+#include <string.h>
 
 // 全局配置变量定义
 Seeder_Config_t seeder_config;
 Seeder_Status_t seeder_status;
+Encoder_Data_t encoder_data;
+Navigation_Data_t navigation_data;
 
 void Config_Init(void) {
     // 初始化播种配置为默认值
     seeder_config.row_spacing = DEFAULT_ROW_SPACING;
     seeder_config.plant_spacing = DEFAULT_PLANT_SPACING;
+    seeder_config.row_length = ROW_LENGTH_METERS;
     seeder_config.steps_per_rev = STEPS_PER_REVOLUTION;
     seeder_config.microsteps = MICROSTEPS;
     
@@ -15,10 +19,24 @@ void Config_Init(void) {
     seeder_status.total_seeds = 0;
     seeder_status.missed_seeds = 0;
     seeder_status.replanted_seeds = 0;
+    seeder_status.retry_attempts = 0;
     seeder_status.current_speed = 0.0f;
     seeder_status.start_lat = 0.0;
     seeder_status.start_lon = 0.0;
+    seeder_status.current_row_start_lat = 0.0;
+    seeder_status.current_row_start_lon = 0.0;
     seeder_status.operation_time = 0;
+    
+    // 初始化编码器数据
+    memset(&encoder_data, 0, sizeof(Encoder_Data_t));
+    
+    // 初始化导航数据
+    navigation_data.current_heading = 0.0f;
+    navigation_data.target_heading = 0.0f;
+    navigation_data.row_length_remaining = ROW_LENGTH_METERS;
+    navigation_data.at_turn_point = false;
+    navigation_data.turning = false;
+    navigation_data.row_number = 1;
 }
 
 void Config_SetRowSpacing(float spacing) {
@@ -33,6 +51,29 @@ void Config_SetPlantSpacing(float spacing) {
     }
 }
 
+void Config_SetRowLength(float length) {
+    if (length > 0.0f) {
+        seeder_config.row_length = length;
+    }
+}
+
 void Config_ResetToDefaults(void) {
     Config_Init();
+}
+
+const char* Config_GetSeedStatusString(Seed_Status_t status) {
+    switch (status) {
+        case SEED_STATUS_NORMAL:
+            return "NORMAL";
+        case SEED_STATUS_MISSED:
+            return "MISSED";
+        case SEED_STATUS_REPLANTED:
+            return "REPLANTED";
+        case SEED_STATUS_RETRY_FAILED:
+            return "RETRY_FAILED";
+        case SEED_STATUS_TURN_POINT:
+            return "TURN_POINT";
+        default:
+            return "UNKNOWN";
+    }
 }

@@ -205,6 +205,13 @@ bool GPS_ParseGPRMC(const char *sentence, GPS_Data_t *data) {
         data->speed = (float)(speed_knots * 1.852);
     }
     
+    // 解析航向 (度) - 字段8
+    if (field_count > 8 && strlen(fields[8]) > 0) {
+        data->heading = (float)atof(fields[8]);
+    } else {
+        data->heading = 0.0f;
+    }
+    
     return true;
 }
 

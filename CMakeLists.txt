@@ -10,22 +10,23 @@ pico_sdk_init()
 
 add_executable(pico_seeder
     src/main.c
+    src/config/config.c
     src/gps/nmea_parser.c
     src/motor/stepper.c
+    src/motor/encoder.c
     src/seeder/seeder_logic.c
     src/sensor/infrared.c
     src/storage/sd_card.c
-    src/config/config.c
 )
 
 target_include_directories(pico_seeder PRIVATE
     src
+    src/config
     src/gps
     src/motor
     src/seeder
     src/sensor
     src/storage
-    src/config
 )
 
 target_link_libraries(pico_seeder
@@ -35,6 +36,7 @@ target_link_libraries(pico_seeder
     hardware_gpio
     hardware_spi
     hardware_timer
+    hardware_irq
     pico_multicore
 )
 
